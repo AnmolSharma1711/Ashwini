@@ -10,7 +10,7 @@ This guide will help you configure and connect your ESP32 to the deployed backen
 ### Hardware Required
 - ESP32 Development Board
 - GY-906 MLX90614 Temperature Sensor (I2C)
-- HW-827 Pulse Sensor
+- MAX30100 Pulse and Spo2 Sensor (I2C)
 - 0.96" OLED Display (I2C, 128x64, SSD1306)
 - Jumper wires
 - USB cable for ESP32
@@ -28,7 +28,7 @@ This guide will help you configure and connect your ESP32 to the deployed backen
 
 ## Step 1: Hardware Connections
 
-### I2C Devices (GY-906 & OLED Display)
+### I2C Devices (GY-906 & OLED Display & MAX30100)
 | Device | ESP32 Pin |
 |--------|-----------|
 | SDA    | GPIO 21   |
@@ -36,16 +36,7 @@ This guide will help you configure and connect your ESP32 to the deployed backen
 | VCC    | 3.3V      |
 | GND    | GND       |
 
-**Note**: Both GY-906 and OLED share the same I2C bus (different addresses: 0x5A and 0x3C)
-
-### Pulse Sensor (HW-827)
-| Sensor Pin | ESP32 Pin |
-|------------|-----------|
-| Signal (S) | GPIO 34   |
-| VCC (+)    | 3.3V      |
-| GND (-)    | GND       |
-
----
+**Note**: All the sensors, MAX30100, GY-906 and OLED share the same I2C bus but different adresses, for example, GY-906 uses 0x5a and OLED uses 0x3c.
 
 ## Step 2: Install Arduino IDE & ESP32 Board Support
 
@@ -92,7 +83,6 @@ This guide will help you configure and connect your ESP32 to the deployed backen
 5. Fill in:
    - **Device ID**: `ESP32_001` (or any unique ID)
    - **Name**: `Health Monitor Station 1`
-   - **Location**: `Ward A - Bed 1` (optional)
    - **Status**: Active
 6. Click **Save**
 7. Note down the **Device ID** - you'll need this!
@@ -104,7 +94,6 @@ curl -X POST https://ashwini-backend.onrender.com/api/devices/ \
   -d '{
     "device_id": "ESP32_001",
     "name": "Health Monitor Station 1",
-    "location": "Ward A - Bed 1",
     "status": "active"
   }'
 ```
@@ -121,7 +110,7 @@ curl -X POST https://ashwini-backend.onrender.com/api/devices/ \
 #define secret_password "YOUR_WIFI_PASSWORD"
 #define secret_deviceId "ESP32_001"  // Use the Device ID from Step 4
 // Backend URL is already configured
-#define secret_serverUrl "https://ashwini-backend.onrender.com"
+#define secret_serverUrl "YOUR_SERVER_URL_DOMAIN"
 ```
 
 ### Example Configuration
@@ -196,7 +185,6 @@ Expected response:
 {
   "device_id": "ESP32_001",
   "name": "Health Monitor Station 1",
-  "location": "Ward A - Bed 1",
   "status": "active",
   "last_seen": "2026-01-15T10:30:00Z"
 }
@@ -212,12 +200,12 @@ Expected response:
    - Name: Test Patient
    - Age: 25
    - Gender: Male
-   - MRN: MRN001
+   - PAT ID: PAT001
    - Contact: 1234567890
 
 ### Start Measurement from Frontend
 1. In the "Health Monitoring Station" section
-2. Select Patient MRN: MRN001
+2. Select Patient PAT ID: PAT001
 3. Select Device: ESP32_001
 4. Click **"Start Measurement"**
 
@@ -225,7 +213,7 @@ Expected response:
 - Serial Monitor will show:
   ```
   📥 Command received: start_measurement
-  👤 Patient ID: 1
+  👤 Patient ID: 001
   📊 Session ID: 1
   🟢 Measurement started!
   ```
@@ -234,7 +222,7 @@ Expected response:
 
 ### View Real-Time Data
 1. Go to Frontend Unified: https://ashwini-unified-view.vercel.app
-2. Select Patient: MRN001
+2. Select Patient: PAT001
 3. See live temperature and heart rate graphs updating
 
 ---
@@ -405,7 +393,7 @@ curl -X POST https://ashwini-backend.onrender.com/api/devices/ESP32_001/command/
 5. ✅ Monitor data flow in frontend
 6. 🎯 Deploy multiple ESP32 devices for different wards
 7. 🎯 Set up alerts for abnormal readings
-8. 🎯 Add more sensors (SpO2, ECG, etc.)
+8. 🎯 Add more sensors (Blood Pressure, ECG, etc.)
 
 ---
 
@@ -421,7 +409,6 @@ curl -X POST https://ashwini-backend.onrender.com/api/devices/ESP32_001/command/
 | Command API | /api/devices/{device_id}/command/ |
 | I2C SDA Pin | GPIO 21 |
 | I2C SCL Pin | GPIO 22 |
-| Pulse Sensor | GPIO 34 |
 | Serial Baud Rate | 115200 |
 | WiFi Type | 2.4GHz only |
 
