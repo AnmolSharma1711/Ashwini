@@ -393,8 +393,8 @@ if __name__ == "__main__":
    - Measures: SpO₂ and Heart Rate
 
 4. **Computing Platform**
-   - Raspberry Pi 4 (recommended)
-   - Or any Linux-based SBC with GPIO/I2C/Serial
+   - ESP32
+   - Or any micro-controller unit with GPIO/I2C/Serial
 
 5. **Display**
    - 7-inch touchscreen for patient feedback
