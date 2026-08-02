@@ -231,8 +231,9 @@ class AzureDocumentIntelligenceService:
             )
             
             prompt = f"""Clean up and organize this medical report text into a clear, readable format.
-Structure the information logically with proper headings and formatting.
-Correct any OCR errors and make the text easy to understand for healthcare professionals.
+Structure the information logically with proper headings and formatting with bullet points.
+Correct any OCR errors and make the text easy to understand for healthcare professional .
+Do not write entire summary in single line, use proper line breaking to make it structured.
 
 Raw OCR Text:
 {raw_ocr_text[:3000]}
