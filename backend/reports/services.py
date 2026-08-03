@@ -1,6 +1,7 @@
 import os
 import logging
 import json
+import re
 from azure.core.credentials import AzureKeyCredential
 from azure.ai.documentintelligence import DocumentIntelligenceClient
 from azure.ai.documentintelligence.models import AnalyzeDocumentRequest, AnalyzeResult
@@ -188,22 +189,6 @@ class AzureDocumentIntelligenceService:
                 'confidence_score': None
             }
     
-    def _extract_key_phrases(self, text):
-        """
-        Extract key medical phrases from text using Azure OpenAI.
-        Falls back to keyword matching if OpenAI is not configured.
-        """
-        if not text:
-            return []
-        
-        # Try Azure OpenAI first for intelligent extraction
-        openai_phrases = self._extract_key_phrases_with_openai(text)
-        if openai_phrases:
-            return openai_phrases
-        
-        # Fallback to simple keyword matching
-        return self._extract_key_phrases_simple(text)
-    
     def _generate_readable_summary(self, raw_ocr_text):
         """
         Generate a clean, readable summary of the medical report using Azure OpenAI.
@@ -214,7 +199,7 @@ class AzureDocumentIntelligenceService:
         
         openai_endpoint = os.environ.get('AZURE_OPENAI_ENDPOINT')
         openai_key = os.environ.get('AZURE_OPENAI_API_KEY')
-        openai_deployment = os.environ.get('AZURE_OPENAI_DEPLOYMENT_NAME', 'gpt-4o-mini')
+        openai_deployment = os.environ.get('AZURE_OPENAI_DEPLOYMENT_NAME', 'gpt-5-mini')
         
         logger.info(f"OpenAI Summary - Endpoint configured: {bool(openai_endpoint)}, Key configured: {bool(openai_key)}, Library available: {OPENAI_AVAILABLE}, Deployment: {openai_deployment}")
         
@@ -230,15 +215,37 @@ class AzureDocumentIntelligenceService:
                 azure_endpoint=openai_endpoint
             )
             
-            prompt = f"""Clean up and organize this medical report text into a clear, readable format.
-Structure the information logically with proper headings and formatting with bullet points.
-Correct any OCR errors and make the text easy to understand for healthcare professional .
-Do not write entire summary in single line, use proper line breaking to make it structured.
+            prompt = f"""You are given raw OCR text from a medical report.
+
+Task:
+1. Correct obvious OCR issues (spacing, broken words, duplicated symbols) without inventing facts.
+2. Convert the report into STRICT JSON only (no markdown, no extra text).
+
+Return JSON with this schema:
+{{
+  "report_type": "string",
+  "patient_details": ["string"],
+  "clinical_findings": ["string"],
+  "measurements": [
+    {{
+      "name": "string",
+      "value": "string",
+      "reference_range": "string",
+      "status": "string"
+    }}
+  ],
+  "impression": ["string"],
+  "recommendations": ["string"],
+  "notes": "string"
+}}
+
+Rules:
+- If data is missing, use empty strings or empty arrays.
+- Keep each item concise and factual.
+- Never return a paragraph blob.
 
 Raw OCR Text:
-{raw_ocr_text[:3000]}
-
-Return a well-formatted, professional medical report summary."""
+{raw_ocr_text[:4500]}"""
             
             response = client.chat.completions.create(
                 model=openai_deployment,
@@ -247,16 +254,185 @@ Return a well-formatted, professional medical report summary."""
                     {"role": "user", "content": prompt}
                 ],
                 temperature=0.3,
-                max_tokens=1500
+                max_tokens=1800
             )
             
-            formatted_text = response.choices[0].message.content.strip()
+            raw_model_output = response.choices[0].message.content.strip()
+            parsed_summary = self._try_parse_json_object(raw_model_output)
+
+            if parsed_summary:
+                formatted_text = self._render_structured_summary(parsed_summary)
+            else:
+                logger.warning("Summary response was not valid JSON; applying structural fallback formatting")
+                formatted_text = self._structure_plain_summary(raw_model_output)
+
             logger.info(f"✅ Successfully generated readable summary using Azure OpenAI (length: {len(formatted_text)} chars)")
             return formatted_text
             
         except Exception as e:
             logger.error(f"❌ Error generating readable summary with OpenAI: {str(e)}", exc_info=True)
-            return raw_ocr_text  # Fallback to raw OCR text
+            return self._structure_plain_summary(raw_ocr_text)
+
+    def _try_parse_json_object(self, raw_text):
+        """Try parsing model output as JSON object, including fenced JSON payloads."""
+        if not raw_text:
+            return None
+
+        candidate = raw_text.strip()
+
+        try:
+            parsed = json.loads(candidate)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            pass
+
+        # Handle common fenced output: ```json ... ```
+        fenced_match = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", candidate, flags=re.DOTALL)
+        if fenced_match:
+            try:
+                parsed = json.loads(fenced_match.group(1))
+                return parsed if isinstance(parsed, dict) else None
+            except Exception:
+                return None
+
+        # Handle responses with extra leading/trailing text around a JSON object
+        json_like_match = re.search(r"(\{[\s\S]*\})", candidate)
+        if json_like_match:
+            try:
+                parsed = json.loads(json_like_match.group(1))
+                return parsed if isinstance(parsed, dict) else None
+            except Exception:
+                return None
+
+        return None
+
+    def _render_structured_summary(self, summary_obj):
+        """Render normalized summary JSON into readable, consistently structured text."""
+        report_type = (summary_obj.get("report_type") or "Not specified").strip()
+        patient_details = summary_obj.get("patient_details") or []
+        clinical_findings = summary_obj.get("clinical_findings") or []
+        measurements = summary_obj.get("measurements") or []
+        impression = summary_obj.get("impression") or []
+        recommendations = summary_obj.get("recommendations") or []
+        notes = (summary_obj.get("notes") or "").strip()
+
+        def normalize_list(values):
+            cleaned = []
+            for item in values:
+                if isinstance(item, str):
+                    text = " ".join(item.split()).strip(" -")
+                    if text:
+                        cleaned.append(text)
+            return cleaned
+
+        patient_details = normalize_list(patient_details)
+        clinical_findings = normalize_list(clinical_findings)
+        impression = normalize_list(impression)
+        recommendations = normalize_list(recommendations)
+
+        lines = [
+            "MEDICAL REPORT SUMMARY",
+            f"Report Type: {report_type}",
+            "",
+            "PATIENT DETAILS",
+        ]
+
+        if patient_details:
+            lines.extend([f"- {item}" for item in patient_details])
+        else:
+            lines.append("- Not available")
+
+        lines.extend(["", "CLINICAL FINDINGS"])
+        if clinical_findings:
+            lines.extend([f"- {item}" for item in clinical_findings])
+        else:
+            lines.append("- No clear findings extracted")
+
+        lines.extend(["", "MEASUREMENTS"])
+        rendered_measurements = []
+        for item in measurements:
+            if not isinstance(item, dict):
+                continue
+            name = " ".join(str(item.get("name") or "").split())
+            value = " ".join(str(item.get("value") or "").split())
+            reference_range = " ".join(str(item.get("reference_range") or "").split())
+            status = " ".join(str(item.get("status") or "").split())
+
+            if not name and not value and not reference_range and not status:
+                continue
+
+            parts = []
+            if value:
+                parts.append(value)
+            if reference_range:
+                parts.append(f"Ref: {reference_range}")
+            if status:
+                parts.append(f"Status: {status}")
+
+            if parts:
+                rendered_measurements.append(f"- {name or 'Measurement'}: {' | '.join(parts)}")
+            else:
+                rendered_measurements.append(f"- {name or 'Measurement'}")
+
+        if rendered_measurements:
+            lines.extend(rendered_measurements)
+        else:
+            lines.append("- Not available")
+
+        lines.extend(["", "IMPRESSION"])
+        if impression:
+            lines.extend([f"- {item}" for item in impression])
+        else:
+            lines.append("- Not available")
+
+        lines.extend(["", "RECOMMENDATIONS"])
+        if recommendations:
+            lines.extend([f"- {item}" for item in recommendations])
+        else:
+            lines.append("- Not available")
+
+        lines.extend(["", "ADDITIONAL NOTES"])
+        lines.append(f"- {notes}" if notes else "- None")
+
+        return "\n".join(lines).strip()
+
+    def _structure_plain_summary(self, text):
+        """Fallback formatter that guarantees multi-line structured output."""
+        if not text:
+            return ""
+
+        compact_text = re.sub(r"\s+", " ", text).strip()
+        if not compact_text:
+            return ""
+
+        # If already structured with multiple lines and bullets/headings, preserve it.
+        line_count = len([line for line in text.splitlines() if line.strip()])
+        has_bullets = bool(re.search(r"(^|\n)\s*[-*]\s+", text))
+        has_headings = bool(re.search(r"(^|\n)[A-Z][A-Za-z\s]{3,}:?\s*(\n|$)", text))
+        if line_count >= 6 and (has_bullets or has_headings):
+            return text.strip()
+
+        # Convert paragraph-like output into readable bullets.
+        sentences = [s.strip(" .") for s in re.split(r"(?<=[.!?])\s+", compact_text) if s.strip()]
+        if not sentences:
+            sentences = [compact_text]
+
+        findings = sentences[:10]
+
+        lines = [
+            "MEDICAL REPORT SUMMARY",
+            "",
+            "CLINICAL FINDINGS",
+        ]
+        lines.extend([f"- {item}" for item in findings])
+        lines.extend([
+            "",
+            "RECOMMENDATIONS",
+            "- Clinical correlation is advised.",
+            "- Review original report image for verification.",
+        ])
+
+        return "\n".join(lines).strip()
     
     def _extract_key_phrases(self, text):
         """
@@ -280,7 +456,7 @@ Return a well-formatted, professional medical report summary."""
         """
         openai_endpoint = os.environ.get('AZURE_OPENAI_ENDPOINT')
         openai_key = os.environ.get('AZURE_OPENAI_API_KEY')
-        openai_deployment = os.environ.get('AZURE_OPENAI_DEPLOYMENT_NAME', 'gpt-4o-mini')
+        openai_deployment = os.environ.get('AZURE_OPENAI_DEPLOYMENT_NAME', 'gpt-5-mini')
         
         logger.info(f"OpenAI KeyPhrases - Endpoint configured: {bool(openai_endpoint)}, Key configured: {bool(openai_key)}, Library available: {OPENAI_AVAILABLE}")
         
