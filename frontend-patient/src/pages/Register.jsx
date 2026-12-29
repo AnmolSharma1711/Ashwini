@@ -1,309 +1,52 @@
-import React, { useState } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
-import axiosInstance from '../api/axiosInstance';
+import React, {useState} from 'react';
+import { Link } from 'react-router-dom';
+import { ArrowRight } from 'lucide-react';
+import api from '../api/axiosInstance';
+import Brand from '../components/Brand';
 
-const Register = () => {
-  const [formData, setFormData] = useState({
-    username: '',
-    email: '',
-    password: '',
-    password_confirm: '',
-    first_name: '',
-    last_name: '',
-    phone: '',
-    age: '',
-    gender: '',
-    address: ''
-  });
-  const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
-  const [successMessage, setSuccessMessage] = useState('');
-  
-  const navigate = useNavigate();
-
-  const handleChange = (e) => {
-    const { name, value } = e.target;
-    setFormData(prev => ({
-      ...prev,
-      [name]: value
-    }));
-  };
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setErrorMessage('');
-    setSuccessMessage('');
-    setIsLoading(true);
-
-    // Validation
-    if (formData.password !== formData.password_confirm) {
-      setErrorMessage('Passwords do not match');
-      setIsLoading(false);
-      return;
-    }
-
-    if (formData.password.length < 6) {
-      setErrorMessage('Password must be at least 6 characters long');
-      setIsLoading(false);
-      return;
-    }
-
-    if (!formData.age || formData.age < 1 || formData.age > 150) {
-      setErrorMessage('Please enter a valid age');
-      setIsLoading(false);
-      return;
-    }
-
+export default function Register() {
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(event) {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget));
+    if (values.password !== values.password_confirm) return setError('Passwords do not match.');
+    setBusy(true);
+    setError('');
     try {
-      const response = await axiosInstance.post('/api/patient-portal/register/', formData);
-      
-      // Store tokens
-      localStorage.setItem('accessToken', response.data.access);
-      localStorage.setItem('refreshToken', response.data.refresh);
-      
-      setSuccessMessage('Registration successful! Redirecting to dashboard...');
-      
-      // Redirect to dashboard after 2 seconds
-      setTimeout(() => {
-        window.location.href = '/dashboard';
-      }, 2000);
-      
-    } catch (error) {
-      if (error.response && error.response.data) {
-        const errors = error.response.data;
-        
-        // Handle different error formats
-        if (typeof errors === 'object') {
-          const errorMessages = Object.entries(errors)
-            .map(([key, value]) => {
-              if (Array.isArray(value)) {
-                return `${key}: ${value.join(', ')}`;
-              }
-              return `${key}: ${value}`;
-            })
-            .join('; ');
-          setErrorMessage(errorMessages);
-        } else if (errors.error) {
-          setErrorMessage(errors.error);
-        } else {
-          setErrorMessage('Registration failed. Please try again.');
-        }
-      } else {
-        setErrorMessage('An unexpected error occurred. Please try again.');
-      }
-    } finally {
-      setIsLoading(false);
+      const {data} = await api.post('/api/patient-portal/register/', values);
+      localStorage.setItem('accessToken',data.access);
+      localStorage.setItem('refreshToken',data.refresh);
+      window.location.replace('/dashboard');
+    } catch (err) {
+      const data = err.response?.data;
+      setError(data?.error || (data && typeof data === 'object' && Object.entries(data).map(([field,value]) =>
+        field.replaceAll('_',' ') + ': ' + value).join(' ')) || 'Registration failed. Please try again.');
+      setBusy(false);
     }
-  };
-
-  return (
-    <div className="login-container">
-      <div className="login-card" style={{ maxWidth: '600px' }}>
-        <div className="login-header">
-          <div className="logo">
-            <div className="logo-icon">🏥</div>
-            <h1>Ashwini</h1>
-          </div>
-          <h2>Patient Registration</h2>
-          <p>Create your account to access the patient portal</p>
-        </div>
-
-        {errorMessage && (
-          <div className="alert alert-error">
-            <span className="alert-icon">⚠️</span>
-            <span>{errorMessage}</span>
-          </div>
-        )}
-
-        {successMessage && (
-          <div className="alert alert-success">
-            <span className="alert-icon">✓</span>
-            <span>{successMessage}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="login-form">
-          <div className="form-row">
-            <div className="form-group">
-              <label htmlFor="first_name">First Name *</label>
-              <input
-                type="text"
-                id="first_name"
-                name="first_name"
-                value={formData.first_name}
-                onChange={handleChange}
-                placeholder="Enter your first name"
-                required
-                disabled={isLoading}
-              />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="last_name">Last Name *</label>
-              <input
-                type="text"
-                id="last_name"
-                name="last_name"
-                value={formData.last_name}
-                onChange={handleChange}
-                placeholder="Enter your last name"
-                required
-                disabled={isLoading}
-              />
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="username">Username *</label>
-            <input
-              type="text"
-              id="username"
-              name="username"
-              value={formData.username}
-              onChange={handleChange}
-              placeholder="Choose a username"
-              required
-              autoComplete="username"
-              disabled={isLoading}
-            />
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="email">Email *</label>
-            <input
-              type="email"
-              id="email"
-              name="email"
-              value={formData.email}
-              onChange={handleChange}
-              placeholder="Enter your email"
-              required
-              autoComplete="email"
-              disabled={isLoading}
-            />
-          </div>
-
-          <div className="form-row">
-            <div className="form-group">
-              <label htmlFor="password">Password *</label>
-              <input
-                type="password"
-                id="password"
-                name="password"
-                value={formData.password}
-                onChange={handleChange}
-                placeholder="At least 6 characters"
-                required
-                autoComplete="new-password"
-                disabled={isLoading}
-              />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="password_confirm">Confirm Password *</label>
-              <input
-                type="password"
-                id="password_confirm"
-                name="password_confirm"
-                value={formData.password_confirm}
-                onChange={handleChange}
-                placeholder="Re-enter password"
-                required
-                autoComplete="new-password"
-                disabled={isLoading}
-              />
-            </div>
-          </div>
-
-          <div className="form-row">
-            <div className="form-group">
-              <label htmlFor="age">Age *</label>
-              <input
-                type="number"
-                id="age"
-                name="age"
-                value={formData.age}
-                onChange={handleChange}
-                placeholder="Your age"
-                required
-                min="1"
-                max="150"
-                disabled={isLoading}
-              />
-            </div>
-
-            <div className="form-group">
-              <label htmlFor="gender">Gender *</label>
-              <select
-                id="gender"
-                name="gender"
-                value={formData.gender}
-                onChange={handleChange}
-                required
-                disabled={isLoading}
-              >
-                <option value="">Select Gender</option>
-                <option value="Male">Male</option>
-                <option value="Female">Female</option>
-                <option value="Other">Other</option>
-              </select>
-            </div>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="phone">Phone Number</label>
-            <input
-              type="tel"
-              id="phone"
-              name="phone"
-              value={formData.phone}
-              onChange={handleChange}
-              placeholder="+1234567890 (optional)"
-              disabled={isLoading}
-            />
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="address">Address</label>
-            <textarea
-              id="address"
-              name="address"
-              value={formData.address}
-              onChange={handleChange}
-              placeholder="Your address (optional)"
-              rows="3"
-              disabled={isLoading}
-            />
-          </div>
-
-          <button 
-            type="submit" 
-            className="btn btn-primary btn-block"
-            disabled={isLoading}
-          >
-            {isLoading ? (
-              <>
-                <span className="spinner-small"></span>
-                Registering...
-              </>
-            ) : (
-              'Register'
-            )}
-          </button>
-        </form>
-
-        <div className="login-footer">
-          <p>
-            Already have an account? <Link to="/login" className="link-primary">Login here</Link>
-          </p>
-          <p className="text-muted" style={{ marginTop: '1rem' }}>
-            <span className="security-icon">🔒</span>
-            Your data is protected and HIPAA compliant
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-export default Register;
+  }
+  return <main className="registration card">
+    <Brand/>
+    <h1>Create a patient account</h1>
+    <p>After registration, use the patient ID on your dashboard to sign in.</p>
+    <form onSubmit={submit}>
+      <fieldset disabled={busy}>
+        <label>First name<input name="first_name" required autoComplete="given-name"/></label>
+        <label>Last name<input name="last_name" required autoComplete="family-name"/></label>
+        <label>Age<input type="number" name="age" min="1" max="150" required/></label>
+        <label>Gender<select required name="gender" defaultValue="">
+          <option value="" disabled>Select</option><option>Female</option><option>Male</option><option>Other</option>
+        </select></label>
+        <label>Username<input required name="username" autoComplete="username"/></label>
+        <label>Email<input type="email" required name="email" autoComplete="email"/></label>
+        <label>Password<input type="password" required name="password" minLength={8} autoComplete="new-password" placeholder="At least 8 characters"/></label>
+        <label>Confirm password<input type="password" required name="password_confirm" minLength={8} autoComplete="new-password"/></label>
+        <label>Phone (optional)<input name="phone" type="tel" autoComplete="tel"/></label>
+        <label>Address (optional)<input name="address" autoComplete="street-address"/></label>
+      </fieldset>
+      {error && <div role="alert" className="notice error">{error}</div>}
+      <button className="action primary" disabled={busy}>{busy ? 'Creating account…' : 'Create account'}<ArrowRight/></button>
+      <div className="auth-link">Already registered? <Link to="/login">Sign in</Link></div>
+    </form>
+  </main>;
+}

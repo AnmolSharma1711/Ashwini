@@ -1,3 +1,5 @@
+from django.db import transaction
+from .permissions import PatientAccess
 from rest_framework import viewsets, status
 from rest_framework.decorators import action
 from rest_framework.response import Response
@@ -57,6 +59,7 @@ class PatientViewSet(viewsets.ModelViewSet):
     - POST /api/patients/<id>/assess_health/ - Manually trigger health assessment
     """
     
+    permission_classes = [PatientAccess]
     queryset = Patient.objects.all()
     
     def get_serializer_class(self):
@@ -136,6 +139,7 @@ class PatientViewSet(viewsets.ModelViewSet):
         serializer = PatientListSerializer(patients, many=True)
         return Response({'results': serializer.data, 'count': patients.count()})
     
+    @transaction.atomic
     def create(self, request, *args, **kwargs):
         """
         Register a patient for a new visit.
@@ -158,7 +162,7 @@ class PatientViewSet(viewsets.ModelViewSet):
             
             # Priority 1: Search by patient_id if provided
             if patient_id:
-                existing_patient = Patient.objects.filter(patient_id=patient_id).first()
+                existing_patient = Patient.objects.select_for_update().filter(patient_id=patient_id).first()
             
             # Priority 2: Search by name + phone number if patient_id not found
             if not existing_patient and phone and name:
@@ -231,8 +235,7 @@ class PatientViewSet(viewsets.ModelViewSet):
             if username and email and password and not existing_patient.user:
                 from .models import CustomUser
                 from .auth_serializers import UserRegistrationSerializer
-                from django.db import transaction
-                
+
                 name_parts = existing_patient.name.split(' ', 1)
                 first_name = name_parts[0] if len(name_parts) > 0 else ''
                 last_name = name_parts[1] if len(name_parts) > 1 else ''
@@ -247,18 +250,14 @@ class PatientViewSet(viewsets.ModelViewSet):
                     'role': 'PATIENT'
                 }
                 
-                try:
-                    with transaction.atomic():
-                        user_serializer = UserRegistrationSerializer(data=user_data)
-                        if user_serializer.is_valid():
-                            existing_patient.user = user_serializer.save()
-                        # Silently ignore user creation errors for returning patients
-                except Exception:
-                    pass  # Patient can still check in without portal access
-            
+                user_serializer = UserRegistrationSerializer(data=user_data)
+                user_serializer.is_valid(raise_exception=True)
+                existing_patient.user = user_serializer.save()
+
             try:
                 existing_patient.save()
             except Exception as e:
+                transaction.set_rollback(True)
                 print(f"Error saving existing patient: {str(e)}")
                 import traceback
                 traceback.print_exc()
@@ -294,7 +293,6 @@ class PatientViewSet(viewsets.ModelViewSet):
             # Create user account for patient portal access
             from .models import CustomUser
             from .auth_serializers import UserRegistrationSerializer
-            from django.db import transaction
             
             # Extract name parts from patient name
             name_parts = request.data.get('name', '').split(' ', 1)
@@ -354,6 +352,8 @@ class PatientViewSet(viewsets.ModelViewSet):
         """
         Update patient. Supports partial updates.
         """
+        if request.user.role in ("NURSE", "RECEPTION") and {"notes", "next_visit_date"} & request.data.keys():
+            return Response({"error": "Doctor access required."}, status=403)
         partial = kwargs.pop('partial', True)  # Allow partial updates by default
         instance = self.get_object()
         serializer = self.get_serializer(instance, data=request.data, partial=partial)

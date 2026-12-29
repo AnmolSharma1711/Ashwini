@@ -1,3 +1,4 @@
+from PIL import Image
 from rest_framework import serializers
 from .models import Report
 
@@ -16,7 +17,7 @@ class ReportSerializer(serializers.ModelSerializer):
             'extracted_text', 'key_phrases', 'key_phrases_list',
             'confidence_score', 'error_message', 'doctor_notes'
         ]
-        read_only_fields = ['id', 'uploaded_at', 'analysis_status', 
+        read_only_fields = ['id', 'patient', 'report_image', 'uploaded_by', 'uploaded_at', 'analysis_status',
                           'extracted_text', 'key_phrases', 'confidence_score',
                           'error_message']
     
@@ -52,6 +53,19 @@ class ReportCreateSerializer(serializers.ModelSerializer):
                 f"File size too large. Maximum allowed: 10MB. Your file: {value.size / (1024*1024):.2f}MB"
             )
         
+        try:
+            if ext == "pdf":
+                if not value.read(5) == b"%PDF-":
+                    raise serializers.ValidationError("Invalid PDF file.")
+            else:
+                image = Image.open(value)
+                if image.format != ("PNG" if ext == "png" else "JPEG"):
+                    raise serializers.ValidationError("File type does not match the image.")
+                image.verify()
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise serializers.ValidationError("Invalid image.") from exc
+        finally:
+            value.seek(0)
         return value
 
 

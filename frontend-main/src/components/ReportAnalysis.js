@@ -1,588 +1,155 @@
-import React, { useState, useEffect, useCallback } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
-import { getPatientReports, getReportAnalysis, uploadReport, getPatients, getPatient } from "../api";
+import React, {useEffect, useRef, useState} from 'react';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import {Camera, CloudUpload, ExternalLink, FileText, FolderOpen, RefreshCw, X} from 'lucide-react';
+import {getPatientReports, uploadReport} from '../api';
+import {Notice, stamp} from './StationFeedback';
 
-const ReportAnalysis = () => {
-	const [patients, setPatients] = useState([]);
-	const [selectedPatient, setSelectedPatient] = useState(null);
-	const [patientSearch, setPatientSearch] = useState("");
-	const [reports, setReports] = useState([]);
-	const [selectedReport, setSelectedReport] = useState(null);
-	const [loading, setLoading] = useState(false);
-	const [message, setMessage] = useState({ type: "", text: "" });
-	const [uploadingReport, setUploadingReport] = useState(false);
-	const [selectedFile, setSelectedFile] = useState(null);
+const pending = r => ['pending','processing'].includes(r.analysis_status);
 
-	const showMessage = useCallback((type, text) => {
-		setMessage({ type, text });
-		setTimeout(() => setMessage({ type: "", text: "" }), 5000);
-	}, []);
+function original(path) {
+  if (!path) return null;
+  try {
+    const url = new URL(path, process.env.REACT_APP_API_URL || 'http://localhost:8000');
+    return ['https:','http:'].includes(url.protocol) ? url.href : null;
+  } catch { return null; }
+}
 
-	const loadPatients = useCallback(async () => {
-		try {
-			const response = await getPatients();
-			setPatients(response.data);
-		} catch (error) {
-			showMessage("error", "Failed to load patients");
-		}
-	}, [showMessage]);
+function Analysis({report}) {
+  const link = original(report.report_image);
+  const error = report.error_message || '';
+  return <article className="report-detail">
+    <div className="station-line">
+      <h3>Report #{report.id}</h3>
+      {link && <a href={link} target="_blank" rel="noopener noreferrer">Open original <ExternalLink size={15}/></a>}
+    </div>
+    <p>{stamp(report.uploaded_at)} · Analysis {report.analysis_status}</p>
+    {pending(report) && <p role="status">Checking for results automatically…</p>}
+    {report.analysis_status === 'failed' && <Notice message={{error:true,text:
+      /not configured/i.test(error) ? 'Analysis is unavailable because the service is not configured.' :
+      /too large/i.test(error) ? 'This file exceeds the analysis size limit. Try a file under 4 MB.' :
+      'Analysis failed. Open the original report to review it.'}}/>}
+    {report.confidence_score != null && <p>Text recognition confidence <strong>{(Number(report.confidence_score)*100).toFixed(1)}%</strong></p>}
+    {!!report.key_phrases_list?.length && <><h4>Key phrases</h4><div className="phrases">
+      {report.key_phrases_list.map((phrase,i) => <span key={i}>{phrase}</span>)}
+    </div></>}
+    {report.extracted_text ? <><h4>Extracted text</h4><div className="station-scroll">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={{img:()=>null,a:({children})=><>{children}</>}}>{report.extracted_text}</ReactMarkdown>
+    </div></> : report.analysis_status === 'completed' && <p>No text was extracted.</p>}
+    {report.doctor_notes && <><h4>Doctor’s notes</h4><div className="doctor-notes">{report.doctor_notes}</div></>}
+  </article>;
+}
 
-	useEffect(() => {
-		loadPatients();
-	}, [loadPatients]);
+export default function ReportAnalysis({patient,busy,setBusy,setDraft}) {
+  const [reports,setReports] = useState([]);
+  const [selected,setSelected] = useState(null);
+  const [file,setFile] = useState(null);
+  const [preview,setPreview] = useState('');
+  const [message,setMessage] = useState(null);
+  const [dragging,setDragging] = useState(false);
+  const [refresh,setRefresh] = useState(0);
+  const [loading,setLoading] = useState(true);
+  const [failed,setFailed] = useState(false);
+  const picker = useRef(null);
+  const camera = useRef(null);
+  const report = reports.find(r => r.id === selected) || reports[0];
 
-	useEffect(() => {
-		if (selectedPatient) {
-			fetchReports();
-		}
-		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [selectedPatient]);
+  useEffect(() => {
+    setDraft(Boolean(file));
+    const url = file?.type.startsWith('image/') ? URL.createObjectURL(file) : '';
+    setPreview(url);
+    return () => { if (url) URL.revokeObjectURL(url); };
+  },[file,setDraft]);
 
-	const loadPatientDetails = async (patientId) => {
-		try {
-			const response = await getPatient(patientId);
-			setSelectedPatient(response.data);
-		} catch (error) {
-			showMessage("error", "Failed to load patient details");
-		}
-	};
+  useEffect(() => {
+    if (busy) return;
+    let active = true;
+    let timer;
+    async function load() {
+      try {
+        const {data} = await getPatientReports(patient.id);
+        if (!active) return;
+        setReports(data);
+        setFailed(false);
+        if (data.some(pending)) timer = setTimeout(load,5000);
+      } catch { if (active) setFailed(true); }
+      finally { if (active) setLoading(false); }
+    }
+    load();
+    return () => { active = false; clearTimeout(timer); };
+  },[patient.id,refresh,busy]);
 
-	const fetchReports = async () => {
-		if (!selectedPatient) return;
-		
-		setLoading(true);
-		try {
-			const response = await getPatientReports(selectedPatient.id);
-			setReports(response.data);
-			
-			// Auto-select the latest report if available
-			if (response.data.length > 0) {
-				handleReportSelect(response.data[0].id);
-			}
-		} catch (error) {
-			showMessage("error", "Failed to fetch reports");
-		} finally {
-			setLoading(false);
-		}
-	};
+  function choose(files) {
+    if (busy || !files.length) return;
+    const item = files[0];
+    const valid = files.length === 1 && item.size && item.size <= 10*1024*1024 &&
+      /\.(pdf|png|jpe?g)$/i.test(item.name) && (!item.type || ['image/jpeg','image/png','application/pdf'].includes(item.type));
+    setFile(valid ? item : null);
+    setMessage(valid ? null : {error:true,text:'Choose one non-empty JPG, PNG or PDF file up to 10 MB.'});
+  }
 
-	const handleReportSelect = async (reportId) => {
-		setLoading(true);
-		try {
-			const response = await getReportAnalysis(reportId);
-			setSelectedReport(response.data);
-		} catch (error) {
-			showMessage("error", "Failed to load report analysis");
-		} finally {
-			setLoading(false);
-		}
-	};
+  async function upload() {
+    if (!file || busy) return;
+    const form = new FormData();
+    form.append('report_image',file);
+    form.append('uploaded_by','report_analysis_page');
+    setBusy(true);
+    setMessage(null);
+    try {
+      const {data} = await uploadReport(patient.id,form);
+      setReports(list => [data,...list]);
+      setSelected(data.id);
+      setFile(null);
+      setMessage({text:'Report saved for '+patient.name+'. Analysis '+data.analysis_status+'.',error:data.analysis_status==='failed'});
+    } catch {
+      setMessage({error:true,text:'Upload could not be confirmed. Check the report history before retrying.'});
+    } finally { setBusy(false); }
+  }
 
-	const handleFileSelect = (e) => {
-		const file = e.target.files[0];
-		if (file) {
-			// Validate file type
-			const allowedTypes = [
-				"image/jpeg",
-				"image/jpg",
-				"image/png",
-				"application/pdf",
-			];
-			if (!allowedTypes.includes(file.type)) {
-				showMessage(
-					"error",
-					"Please select a valid image file (JPG, PNG) or PDF",
-				);
-				return;
-			}
-
-			// Validate file size (max 10MB)
-			if (file.size > 10 * 1024 * 1024) {
-				showMessage("error", "File size must be less than 10MB");
-				return;
-			}
-
-			setSelectedFile(file);
-		}
-	};
-
-	const handleUploadReport = async () => {
-		if (!selectedPatient) {
-			showMessage("error", "Please select a patient first");
-			return;
-		}
-
-		if (!selectedFile) {
-			showMessage("error", "Please select a file to upload");
-			return;
-		}
-
-		setUploadingReport(true);
-		try {
-			const formData = new FormData();
-			formData.append("report_image", selectedFile);
-			formData.append("uploaded_by", "report_analysis_page");
-
-			await uploadReport(selectedPatient.id, formData);
-
-			showMessage(
-				"success",
-				"Report uploaded successfully! Analysis in progress...",
-			);
-
-			// Reset file selection
-			setSelectedFile(null);
-			const fileInput = document.getElementById("reportFileInput");
-			const cameraInput = document.getElementById("reportCameraInput");
-			if (fileInput) fileInput.value = "";
-			if (cameraInput) cameraInput.value = "";
-
-			// Refresh reports list
-			setTimeout(() => {
-				fetchReports();
-			}, 2000);
-		} catch (error) {
-			showMessage(
-				"error",
-				"Failed to upload report: " +
-					(error.response?.data?.detail || error.message),
-			);
-		} finally {
-			setUploadingReport(false);
-		}
-	};
-
-	const getStatusBadgeClass = (status) => {
-		switch (status) {
-			case "completed":
-				return "bg-success";
-			case "processing":
-				return "bg-info";
-			case "failed":
-				return "bg-danger";
-			default:
-				return "bg-warning";
-		}
-	};
-
-	return (
-		<div className="report-analysis">
-			<div className="card mb-3">
-				<div className="card-header bg-info text-white">
-					<h5 className="mb-0">
-						<i className="bi bi-person-badge"></i> Select Patient
-					</h5>
-				</div>
-				<div className="card-body">
-					<div className="row">
-						<div className="col-md-6">
-							<input
-								type="text"
-								className="form-control mb-3"
-								placeholder="Search by Patient ID or Name"
-								value={patientSearch}
-								onChange={(e) => setPatientSearch(e.target.value)}
-							/>
-						</div>
-					</div>
-					
-					<div className="table-responsive" style={{ maxHeight: "300px", overflowY: "auto" }}>
-						<table className="table table-hover">
-							<thead className="table-light sticky-top">
-								<tr>
-									<th>ID</th>
-									<th>Name</th>
-									<th>Age</th>
-									<th>Gender</th>
-									<th>Status</th>
-									<th>Action</th>
-								</tr>
-							</thead>
-							<tbody>
-								{patients
-									.filter((p) =>
-										patientSearch === "" ||
-										p.id.toString().includes(patientSearch) ||
-										p.name.toLowerCase().includes(patientSearch.toLowerCase())
-									)
-									.map((patient) => (
-										<tr
-											key={patient.id}
-											className={selectedPatient?.id === patient.id ? "table-primary" : ""}
-										>
-											<td>{patient.id}</td>
-											<td>{patient.name}</td>
-											<td>{patient.age}</td>
-											<td>{patient.gender}</td>
-											<td>
-												<span className={`badge bg-${
-													patient.status === "waiting" ? "warning" :
-													patient.status === "checking" ? "info" :
-													patient.status === "examined" ? "success" : "secondary"
-												}`}>
-													{patient.status}
-												</span>
-											</td>
-											<td>
-												<button
-													className="btn btn-sm btn-primary"
-													onClick={() => loadPatientDetails(patient.id)}
-												>
-													Select
-												</button>
-											</td>
-										</tr>
-									))}
-							</tbody>
-						</table>
-					</div>
-
-					{selectedPatient && (
-						<div className="alert alert-success mt-3 mb-0">
-							<strong>Selected Patient:</strong> {selectedPatient.name} (ID: {selectedPatient.id})
-						</div>
-					)}
-				</div>
-			</div>
-
-			<div className="card">
-				<div className="card-header bg-primary text-white">
-					<h5 className="mb-0">
-						<i className="bi bi-file-medical"></i> Medical Report
-						Analysis
-					</h5>
-				</div>
-				<div className="card-body">
-					{/* Alert Message */}
-					{message.text && (
-						<div
-							className={`alert alert-${
-								message.type === "success" ? "success" : "danger"
-							} alert-dismissible fade show`}
-							role="alert"
-						>
-							{message.text}
-							<button
-								type="button"
-								className="btn-close"
-								onClick={() =>
-									setMessage({ type: "", text: "" })
-								}
-							></button>
-						</div>
-					)}
-
-					{/* Upload Medical Report Section */}
-					<div className="card mb-4 border-warning">
-						<div className="card-header bg-warning">
-							<h5 className="mb-0">
-								<i className="bi bi-cloud-upload"></i> Upload Medical Report
-							</h5>
-						</div>
-						<div className="card-body">
-							<p className="mb-3">
-								Upload lab reports, prescriptions, or medical documents for AI-powered analysis.
-							</p>
-
-							{/* File Upload or Camera Options */}
-							<div className="mb-3">
-								<div className="btn-group w-100 mb-2" role="group">
-									<input
-										type="file"
-										id="reportFileInput"
-										className="d-none"
-										accept="image/jpeg,image/jpg,image/png,application/pdf"
-										onChange={handleFileSelect}
-										disabled={!selectedPatient || uploadingReport}
-									/>
-									<label
-										htmlFor="reportFileInput"
-										className="btn btn-outline-primary w-50"
-										style={{
-											cursor: selectedPatient && !uploadingReport ? "pointer" : "not-allowed",
-										}}
-									>
-										<i className="bi bi-folder2-open"></i> Choose File
-									</label>
-
-									<input
-										type="file"
-										id="reportCameraInput"
-										className="d-none"
-										accept="image/*"
-										capture="environment"
-										onChange={handleFileSelect}
-										disabled={!selectedPatient || uploadingReport}
-									/>
-									<label
-										htmlFor="reportCameraInput"
-										className="btn btn-outline-primary w-50"
-										style={{
-											cursor: selectedPatient && !uploadingReport ? "pointer" : "not-allowed",
-										}}
-									>
-										<i className="bi bi-camera"></i> Take Photo
-									</label>
-								</div>
-
-								{selectedFile && (
-									<div className="alert alert-success py-2 mb-0">
-										<i className="bi bi-check-circle"></i>{" "}
-										<strong>Selected:</strong> {selectedFile.name}
-										<br />
-										<small>
-											Size: {(selectedFile.size / 1024).toFixed(2)} KB
-										</small>
-									</div>
-								)}
-							</div>
-
-							<button
-								className="btn btn-warning w-100 mb-2"
-								onClick={handleUploadReport}
-								disabled={!selectedPatient || !selectedFile || uploadingReport}
-							>
-								<i className="bi bi-cloud-upload"></i>{" "}
-								{uploadingReport ? "Uploading & Analyzing..." : "Upload & Analyze Report"}
-							</button>
-
-							<p className="text-muted mb-0 small">
-								<i className="bi bi-info-circle"></i> Supported formats: JPG, PNG, PDF (Max 10MB)
-								<br />
-								<strong>Azure AI Document Intelligence</strong> will extract text and key medical phrases
-							</p>
-						</div>
-					</div>
-
-					{loading && (
-						<div className="text-center py-4">
-							<div
-								className="spinner-border text-primary"
-								role="status"
-							>
-								<span className="visually-hidden">
-									Loading...
-								</span>
-							</div>
-						</div>
-					)}
-
-					{!loading && reports.length === 0 && (
-						<div className="text-center text-muted py-4">
-							<i
-								className="bi bi-inbox"
-								style={{ fontSize: "3rem" }}
-							></i>
-							<p className="mt-2">No reports uploaded yet</p>
-							<small>
-								Use the upload section above to add a medical report
-							</small>
-						</div>
-					)}
-
-					{!loading && reports.length > 0 && (
-						<div className="row">
-							{/* Report Selection Sidebar */}
-							<div className="col-md-4">
-								<h6 className="mb-3">Available Reports</h6>
-								<div className="list-group">
-									{reports.map((report) => (
-										<button
-											key={report.id}
-											className={`list-group-item list-group-item-action ${
-												selectedReport?.id ===
-												report.id
-													? "active"
-													: ""
-											}`}
-											onClick={() =>
-												handleReportSelect(report.id)
-											}
-										>
-											<div className="d-flex w-100 justify-content-between">
-												<h6 className="mb-1">
-													Report #{report.id}
-												</h6>
-												<span
-													className={`badge ${getStatusBadgeClass(
-														report.analysis_status
-													)}`}
-												>
-													{report.analysis_status}
-												</span>
-											</div>
-											<small>
-												{new Date(
-													report.uploaded_at
-												).toLocaleString()}
-											</small>
-										</button>
-									))}
-								</div>
-							</div>
-
-							{/* Report Analysis Details */}
-							<div className="col-md-8">
-								{selectedReport ? (
-									<div>
-										<h6 className="mb-3">
-											Analysis Results
-										</h6>
-
-										{/* Analysis Status */}
-										<div className="mb-3">
-											<strong>Status: </strong>
-											<span
-												className={`badge ${getStatusBadgeClass(
-													selectedReport.analysis_status
-												)}`}
-											>
-												{selectedReport.analysis_status}
-											</span>
-											{selectedReport.confidence_score && (
-												<span className="ms-2">
-													<strong>
-														Confidence:{" "}
-													</strong>
-													{(
-														selectedReport.confidence_score *
-														100
-													).toFixed(1)}
-													%
-												</span>
-											)}
-										</div>
-
-										{/* Key Phrases */}
-										{selectedReport.key_phrases_list &&
-											selectedReport.key_phrases_list
-												.length > 0 && (
-												<div className="mb-4">
-													<h6 className="text-primary">
-														<i className="bi bi-key"></i>{" "}
-														Key Medical Phrases
-													</h6>
-													<div className="card bg-light">
-														<div className="card-body">
-															<ul className="mb-0">
-																{selectedReport.key_phrases_list.map(
-																	(
-																		phrase,
-																		index
-																	) => (
-																		<li
-																			key={
-																				index
-																			}
-																			className="mb-2"
-																		>
-																			<span className="badge bg-info text-dark me-2">
-																				{index +
-																					1}
-																			</span>
-																			{
-																				phrase
-																			}
-																		</li>
-																	)
-																)}
-															</ul>
-														</div>
-													</div>
-												</div>
-											)}
-
-										{/* Extracted Text */}
-										{selectedReport.extracted_text && (
-											<div className="mb-4">
-												<h6 className="text-primary">
-													<i className="bi bi-file-medical"></i>{" "}
-													Medical Report Summary
-												</h6>
-												<div
-													className="card"
-													style={{
-														maxHeight: "500px",
-														overflowY: "auto",
-													}}
-												>
-													<div className="card-body">
-														<ReactMarkdown
-															remarkPlugins={[remarkGfm]}
-															className="markdown-content"
-															components={{
-																h1: ({children}) => <h4 className="text-primary mt-3 mb-2">{children}</h4>,
-																h2: ({children}) => <h5 className="text-secondary mt-3 mb-2">{children}</h5>,
-																h3: ({children}) => <h6 className="text-dark mt-2 mb-1">{children}</h6>,
-																p: ({children}) => <p className="mb-2">{children}</p>,
-																ul: ({children}) => <ul className="mb-2">{children}</ul>,
-																li: ({children}) => <li className="mb-1">{children}</li>,
-																strong: ({children}) => <strong className="text-dark">{children}</strong>,
-																hr: () => <hr className="my-3" />,
-																table: ({children}) => <table className="table table-sm table-bordered">{children}</table>
-															}}
-														>
-															{
-																selectedReport.extracted_text
-															}
-														</ReactMarkdown>
-													</div>
-												</div>
-											</div>
-										)}
-
-										{/* Doctor Notes */}
-										{selectedReport.doctor_notes && (
-											<div className="mb-4">
-												<h6 className="text-primary">
-													<i className="bi bi-clipboard-check"></i>{" "}
-													Doctor's Notes
-												</h6>
-												<div className="alert alert-info">
-													{selectedReport.doctor_notes}
-												</div>
-											</div>
-										)}
-
-										{/* Status Messages */}
-										{selectedReport.analysis_status ===
-											"pending" && (
-											<div className="alert alert-warning">
-												<i className="bi bi-clock"></i>{" "}
-												Analysis is pending...
-											</div>
-										)}
-
-										{selectedReport.analysis_status ===
-											"processing" && (
-											<div className="alert alert-info">
-												<i className="bi bi-gear"></i>{" "}
-												Analysis in progress...
-											</div>
-										)}
-
-										{selectedReport.analysis_status ===
-											"failed" && (
-											<div className="alert alert-danger">
-												<i className="bi bi-exclamation-triangle"></i>{" "}
-												Analysis failed. Please try
-												uploading again.
-											</div>
-										)}
-									</div>
-								) : (
-									<div className="text-center text-muted py-4">
-										<p>Select a report to view details</p>
-									</div>
-								)}
-							</div>
-						</div>
-					)}
-				</div>
-			</div>
-		</div>
-	);
-};
-
-export default ReportAnalysis;
+  return <>
+    <section className="station-box upload-panel">
+      <h2>Upload report</h2>
+      <input type="file" hidden id="reportFileInput" ref={picker} accept=".pdf,.png,.jpg,.jpeg"
+        onChange={e=>{choose(e.target.files);e.target.value='';}}/>
+      <input type="file" hidden id="reportCameraInput" ref={camera} accept="image/jpeg,image/png" capture="environment"
+        onChange={e=>{choose(e.target.files);e.target.value='';}}/>
+      <div className={'drop-area'+(dragging?' dragging':'')}
+        onDragOver={e=>{e.preventDefault();if (!busy) setDragging(true);}}
+        onDragLeave={()=>setDragging(false)}
+        onDrop={e=>{e.preventDefault();setDragging(false);choose(e.dataTransfer.files);}}>
+        {file ? <>
+          {preview ? <img src={preview} alt="Selected report"/> : <FileText/>}
+          <strong>{file.name}</strong><p>{Math.ceil(file.size/1024)} KB</p>
+          {file.size > 4*1024*1024 && <p role="status">Files over 4 MB can be saved but cannot be analyzed.</p>}
+          <div className="station-buttons">
+            <button className="action secondary" disabled={busy} onClick={()=>setFile(null)}><X/>Remove</button>
+            <button className="action primary" disabled={busy} onClick={upload}><CloudUpload/>{busy?'Uploading…':file.size > 4*1024*1024?'Upload only':'Upload & analyze'}</button>
+          </div>
+        </> : <>
+          <CloudUpload/><strong>Drop a report here</strong>
+          <p>JPG, PNG or PDF · 10 MB upload limit · 4 MB analysis limit</p>
+          <div className="station-buttons">
+            <button className="action primary" disabled={busy} onClick={()=>picker.current.click()}><FolderOpen/>Choose file</button>
+            <button className="action secondary" disabled={busy} onClick={()=>camera.current.click()}><Camera/>Take photo</button>
+          </div>
+        </>}
+      </div>
+      <Notice message={message} dismiss={()=>setMessage(null)}/>
+    </section>
+    <section className="station-box history-panel">
+      <div className="station-line">
+        <h2>Report history <span className="total">{reports.length}</span></h2>
+        <button className="icon-btn" aria-label="Refresh reports" title="Refresh reports" disabled={busy || loading}
+          onClick={()=>{setLoading(true);setRefresh(n=>n+1);}}><RefreshCw/></button>
+      </div>
+      {failed && <p role="alert">Could not refresh reports. Try again.</p>}
+      {report ? <div className="report-grid">
+        <div className="report-list">{reports.map(r=><button key={r.id} aria-current={report.id===r.id?'true':undefined} onClick={()=>setSelected(r.id)}>
+          <strong>Report #{r.id}</strong><span>{stamp(r.uploaded_at)}</span>
+          <span className={'status '+r.analysis_status}>{r.analysis_status}</span>
+        </button>)}</div>
+        <Analysis report={report}/>
+      </div> : !failed && <p>{loading?'Loading reports…':'No reports uploaded for this patient yet.'}</p>}
+    </section>
+  </>;
+}

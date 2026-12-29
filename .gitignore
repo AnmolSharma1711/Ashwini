@@ -47,3 +47,14 @@ Thumbs.db
 *.pid
 *.seed
 *.pid.lock
+
+/backend/demo.env.local
+
+.env.*
+!.env.example
+*.jks
+*.keystore
+*.pem
+*.key
+*.apk
+*.aab

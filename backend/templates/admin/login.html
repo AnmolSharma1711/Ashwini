@@ -1,0 +1,29 @@
+{% extends "admin/login.html" %}
+{% load i18n static ashwini_admin %}
+{% block content %}
+  <div class="ash-signin">
+    <span class="ash-eyebrow">Admin portal</span>
+    <h1>Welcome back</h1>
+    <p>Sign in with your administrator account.</p>
+    {% if user.is_authenticated %}
+      <p class="errornote">This account does not have admin access. Sign in with a staff account.</p>
+    {% endif %}
+    {{ form.non_field_errors }}
+    <form action="{{ app_path }}" method="post" id="login-form">
+      {% csrf_token %}
+      <label for="{{ form.username.id_for_label }}">{{ form.username.label }}</label>
+      {{ form.username.errors }}
+      <div class="ash-field">{% icon 'UserRound' %}{{ form.username }}</div>
+      <label for="{{ form.password.id_for_label }}">{{ form.password.label }}</label>
+      {{ form.password.errors }}
+      <div class="ash-field">{% icon 'LockKeyhole' %}{{ form.password }}
+        <button type="button" class="reveal" aria-label="Show password" hidden>{% icon 'Eye' %}{% icon 'EyeOff' %}</button>
+      </div>
+      <input type="hidden" name="next" value="{{ next }}">
+      {% url 'admin_password_reset' as reset_url %}
+      {% if reset_url %}<a href="{{ reset_url }}">Forgot your password?</a>{% endif %}
+      <button class="button default ash-submit" type="submit">Sign in {% icon 'ChevronRight' %}</button>
+    </form>
+  </div>
+  <aside class="ash-scene"><p>Clinic<br>administration</p><img alt="" src="{% static 'ashwini/clinic.svg' %}"></aside>
+{% endblock %}

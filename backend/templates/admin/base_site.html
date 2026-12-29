@@ -1,0 +1,38 @@
+{% extends "admin/base.html" %}
+{% load static i18n ashwini_admin %}
+{% block title %}{{ title }} | Ashwini Admin{% endblock %}
+{% block responsive %}
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#00766b">
+  <link rel="stylesheet" href="{% static 'admin/css/responsive.css' %}">
+  {% if LANGUAGE_BIDI %}<link rel="stylesheet" href="{% static 'admin/css/responsive_rtl.css' %}">{% endif %}
+  <link rel="stylesheet" href="{% static 'ashwini/admin.css' %}">
+  <script src="{% static 'ashwini/admin.js' %}" defer></script>
+{% endblock %}
+{% block branding %}
+  <a class="ash-brand" href="{% url 'admin:index' %}">
+    <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+      <rect width="40" height="40" rx="13" fill="#00766b"/>
+      <path fill="white" d="M16 7h8v9h9v8h-9v9h-8v-9H7v-8h9z"/>
+      <path d="M7 21h8l3-5 4 9 3-5h8" fill="none" stroke="#00766b" stroke-width="2" stroke-linejoin="round"/>
+    </svg>Ashwini
+  </a>
+  {% if has_permission %}<a class="admin-home" href="{% url 'admin:index' %}">{% icon 'ShieldCheck' %}Admin portal</a>{% endif %}
+  {% if user.is_anonymous %}{% include "admin/color_theme_toggle.html" %}{% endif %}
+{% endblock %}
+{% block usertools %}
+{% if has_permission %}
+<div id="user-tools">
+  <span class="admin-name">{% icon 'UserRound' %}{% firstof user.get_short_name user.get_username %}</span>
+  {% url 'django-admindocs-docroot' as docsroot %}
+  {% if docsroot %}<a href="{{ docsroot }}">{% translate 'Documentation' %}</a>{% endif %}
+  {% if user.has_usable_password %}
+    <a class="admin-password" href="{% url 'admin:password_change' %}">{% icon 'KeyRound' %}Change password</a>
+  {% endif %}
+  {% include "admin/color_theme_toggle.html" %}
+  <form id="logout-form" method="post" action="{% url 'admin:logout' %}">
+    {% csrf_token %}<button type="submit">{% icon 'LogOut' %}Sign out</button>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

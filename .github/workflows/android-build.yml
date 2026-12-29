@@ -12,6 +12,9 @@ on:
       - 'frontend-patient-mobile/**'
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -27,7 +30,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: '18'
+          node-version: '22'
           cache: 'npm'
           cache-dependency-path: frontend-patient-mobile/package-lock.json
 
@@ -43,15 +46,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Create environment file
-        run: |
-          echo "VITE_API_BASE_URL=${{ secrets.VITE_API_BASE_URL }}" > .env
-
       - name: Build React app
+        env:
+          VITE_API_BASE_URL: ${{ github.event_name == 'pull_request' && 'https://api.example.invalid' || vars.VITE_API_BASE_URL || secrets.VITE_API_BASE_URL }}
         run: npm run build
-
-      - name: Install Capacitor CLI globally
-        run: npm install -g @capacitor/cli
 
       - name: Initialize Android platform (if not exists)
         run: |
@@ -62,7 +60,7 @@ jobs:
       - name: Generate Android icons from icon.png
         run: |
           if [ -f "resources/icon.png" ]; then
-            npx capacitor-assets generate --android --iconBackgroundColor '#667eea' --iconBackgroundColorDark '#667eea'
+            npx capacitor-assets generate --android --iconBackgroundColor '#00766b' --iconBackgroundColorDark '#00766b'
           fi
 
       - name: Sync Capacitor
@@ -76,30 +74,9 @@ jobs:
         run: ./gradlew assembleDebug --stacktrace
 
       - name: Upload APK
+        if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: ashwini-patient-app
           path: frontend-patient-mobile/android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
-
-      - name: Comment PR with download link
-        if: github.event_name == 'pull_request'
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const runId = context.runId;
-            const message = `✅ Android APK built successfully!
-            
-            📦 Download the debug APK from the [workflow artifacts](https://github.com/${context.repo.owner}/${context.repo.repo}/actions/runs/${runId})
-            
-            To install on your device:
-            1. Download the APK from artifacts
-            2. Enable "Install from unknown sources" on your Android device
-            3. Transfer and install the APK`;
-            
-            github.rest.issues.createComment({
-              issue_number: context.issue.number,
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              body: message
-            });

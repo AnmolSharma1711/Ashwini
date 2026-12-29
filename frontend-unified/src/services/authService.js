@@ -10,7 +10,7 @@
 
 import axios from 'axios';
 
-const API_URL = process.env.REACT_APP_API_URL || 'https://ashwini-backend.onrender.com';
+const API_URL = process.env.REACT_APP_API_URL || 'http://localhost:8000';
 const AUTH_ENDPOINT = `${API_URL}/api/auth`;
 
 // Portal identifier - used to verify role-based access
@@ -189,6 +189,7 @@ export const refreshAccessToken = async () => {
 
         const { access } = response.data;
         localStorage.setItem('accessToken', access);
+        if (response.data.refresh) localStorage.setItem('refreshToken', response.data.refresh);
 
         return access;
     } catch (error) {

@@ -27,14 +27,16 @@ class CustomUserAdmin(UserAdmin):
 
 @admin.register(Patient)
 class PatientAdmin(admin.ModelAdmin):
-    list_display = ['id', 'name', 'age', 'gender', 'status', 'visit_time']
+    list_display = ['patient_id', 'name', 'age', 'gender', 'status', 'visit_time']
+    list_display_links = ['patient_id', 'name']
     list_filter = ['status', 'gender', 'visit_time']
-    search_fields = ['name', 'phone']
+    search_fields = ['patient_id', 'name', 'phone']
+    search_help_text = 'Search by patient ID, name or phone number.'
     ordering = ['-visit_time']
     
     fieldsets = (
         ('Demographics', {
-            'fields': ('name', 'age', 'gender', 'phone', 'address')
+            'fields': ('patient_id', 'name', 'age', 'gender', 'phone', 'address')
         }),
         ('Visit Information', {
             'fields': ('reason', 'visit_time', 'status')
@@ -44,7 +46,7 @@ class PatientAdmin(admin.ModelAdmin):
         }),
     )
     
-    readonly_fields = ['visit_time']
+    readonly_fields = ['patient_id', 'visit_time']
 
 
 @admin.register(VisitHistory)

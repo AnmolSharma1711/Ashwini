@@ -1,0 +1,70 @@
+{% extends "admin/base_site.html" %}
+{% load i18n static log ashwini_admin %}
+{% block bodyclass %}{{ block.super }} ash-dashboard{% endblock %}
+{% block nav-sidebar %}{% endblock %}
+{% block nav-breadcrumbs %}{% endblock %}
+{% block content_title %}{% endblock %}
+{% block content %}
+  {% if app_label %}
+    <h1>{{ title }}</h1>
+  {% else %}
+    <section class="ash-hero">
+      <div>{% icon 'CalendarDays' %}{% now "l, j F Y" %}</div>
+      <h1>Administration</h1>
+      <img src="{% static 'ashwini/clinic.svg' %}" alt="">
+    </section>
+    {% record_counts as counts %}
+    {% if counts %}
+      <div class="ash-counts">
+        {% for title, glyph, count, url in counts %}
+          <a class="ash-card metric" href="{{ url }}">
+            <span class="tile">{% icon glyph %}</span>
+            <span>{{ title }}<strong>{{ count }}</strong></span>
+            {% icon 'ArrowUpRight' %}
+          </a>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endif %}
+  <div class="ash-columns{% if app_label %} single{% endif %}">
+    <section class="directory">
+      <div class="ash-row">
+        <h2>Manage records</h2>
+        <label class="ash-field" hidden id="filter-box">{% icon 'Search' %}
+          <input type="search" aria-label="Filter record types" placeholder="Filter record types" id="record-filter">
+        </label>
+      </div>
+      <div class="ash-groups">
+        {% for app in app_list|sections %}
+          <section class="ash-card record-group">
+            <h3><a href="{{ app.app_url }}">{% icon app.glyph %}{{ app.title }}</a></h3>
+            {% for model in app.models %}
+              <div class="model-row">
+                {% if model.admin_url %}<a href="{{ model.admin_url }}">{{ model.name }}</a>{% else %}<span>{{ model.name }}</span>{% endif %}
+                {% if model.add_url %}<a class="ash-add" href="{{ model.add_url }}" aria-label="Add to {{ model.name }}">{% icon 'Plus' %}Add</a>{% endif %}
+              </div>
+            {% endfor %}
+          </section>
+        {% empty %}
+          <p>Your account has no available record types.</p>
+        {% endfor %}
+      </div>
+      <p role="status" hidden id="no-types">No matching record types.</p>
+    </section>
+    {% if not app_label %}
+      <aside class="ash-card activity">
+        <h2>{% icon 'History' %}My recent actions</h2>
+        {% get_admin_log 10 as entries for_user user %}
+        {% for item in entries %}
+          <div class="activity-row">
+            {% if item.is_addition %}{% icon 'Plus' %}{% elif item.is_deletion %}{% icon 'Trash2' %}{% else %}{% icon 'Pencil' %}{% endif %}
+            <div>
+              {% if item.is_deletion or not item.get_admin_url %}{{ item.object_repr }}{% else %}<a href="{{ item.get_admin_url }}">{{ item.object_repr }}</a>{% endif %}
+              <small>{% if item.is_addition %}Added{% elif item.is_deletion %}Deleted{% else %}Changed{% endif %} {{ item.content_type.name }} · {{ item.action_time|date:"j M, H:i" }}</small>
+            </div>
+          </div>
+        {% empty %}<p>No admin activity yet.</p>{% endfor %}
+      </aside>
+    {% endif %}
+  </div>
+{% endblock %}

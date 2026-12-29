@@ -38,7 +38,7 @@ class Command(BaseCommand):
         
         # Check if superuser exists
         try:
-            user = User.objects.get(username=username)
+            user = User.objects.get(username=username, is_superuser=True)
         except User.DoesNotExist:
             self.stdout.write(
                 self.style.ERROR(f'Superuser "{username}" does not exist.')

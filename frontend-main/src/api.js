@@ -31,6 +31,24 @@ api.interceptors.request.use(
 	}
 );
 
+// Concurrent requests share one refresh because the server rotates refresh tokens.
+let refreshing;
+function renewAccess(previous, refresh) {
+  const current = localStorage.getItem('accessToken');
+  if (current && previous !== 'Bearer ' + current) return Promise.resolve(current);
+  if (!refreshing) {
+    refreshing = axios.post(API_URL + '/api/auth/token/refresh/', {refresh})
+      .then(({data}) => {
+        if (localStorage.getItem('refreshToken') !== refresh) throw new Error('Session changed');
+        localStorage.setItem('accessToken', data.access);
+        if (data.refresh) localStorage.setItem('refreshToken', data.refresh);
+        return data.access;
+      })
+      .finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
 // Response interceptor to handle token refresh and errors
 api.interceptors.response.use(
 	(response) => {
@@ -47,14 +65,7 @@ api.interceptors.response.use(
 				// Try to refresh the token
 				const refreshToken = localStorage.getItem('refreshToken');
 				if (refreshToken) {
-					const response = await axios.post(`${API_URL}/api/auth/token/refresh/`, {
-						refresh: refreshToken
-					});
-
-					const { access } = response.data;
-					localStorage.setItem('accessToken', access);
-
-					// Retry the original request with new token
+					const access = await renewAccess(originalRequest.headers.Authorization, refreshToken);
 					originalRequest.headers.Authorization = `Bearer ${access}`;
 					return api(originalRequest);
 				}
@@ -138,17 +149,10 @@ export const createMeasurementSession = (patientId, deviceId) => {
 };
 
 // Report APIs
-export const uploadReport = (patientId, formData) => {
-	return axios.post(
-		`${API_URL}/api/patients/${patientId}/reports/`,
-		formData,
-		{
-			headers: {
-				"Content-Type": "multipart/form-data",
-			},
-		},
-	);
-};
+export const uploadReport = (patientId, formData) =>
+	api.post(`/patients/${patientId}/reports/`, formData, {
+		headers: { "Content-Type": "multipart/form-data" },
+	});
 
 export const getPatientReports = (patientId) => {
 	return api.get(`/patients/${patientId}/reports/`);

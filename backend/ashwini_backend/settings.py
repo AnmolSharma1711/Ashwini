@@ -5,28 +5,20 @@ Generated for Project Ashwini - IoT-ready health tracking system.
 """
 
 from pathlib import Path
+from urllib.parse import urlsplit
+from django.core.exceptions import ImproperlyConfigured
 import os
+import json
 import dj_database_url
 from dotenv import load_dotenv
 from datetime import timedelta
 
 # Load environment variables from .env file
-load_dotenv()
-
-# Import cloudinary if available
-try:
-    import cloudinary
-    import cloudinary.uploader
-    import cloudinary.api
-except ImportError:
-    cloudinary = None
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
-
-# Quick-start development settings - unsuitable for production
-# See https://docs.djangoproject.com/en/4.2/howto/deployment/checklist/
 
 # SECURITY WARNING: keep the secret key used in production secret!
 # SECRET_KEY is required - must be set in environment variables
@@ -38,12 +30,35 @@ if not SECRET_KEY:
     )
 
 # SECURITY WARNING: don't run with debug turned on in production!
-DEBUG = os.environ.get('DEBUG', 'True') == 'True'
+DEBUG = os.getenv("DEBUG", "False").lower() == "true"
 
-# Hosts: comma-separated list from env or default to allow all for quick deploys
-ALLOWED_HOSTS = os.environ.get('ALLOWED_HOSTS', '*').split(',')
+
+def env_list(name, default=""):
+    return [value.strip() for value in os.getenv(name, default).split(",") if value.strip()]
+
+
+ALLOWED_HOSTS = env_list("ALLOWED_HOSTS", "localhost,127.0.0.1" if DEBUG else "")
+if not DEBUG:
+    if not ALLOWED_HOSTS or "*" in ALLOWED_HOSTS:
+        raise ValueError("Set ALLOWED_HOSTS to the backend hostname")
+    if len(SECRET_KEY) < 50 or SECRET_KEY.startswith("django-insecure-"):
+        raise ImproperlyConfigured("Use a strong, randomly generated production SECRET_KEY")
+    SECURE_SSL_REDIRECT = True
+    SESSION_COOKIE_SECURE = True
+    CSRF_COOKIE_SECURE = True
+    SECURE_HSTS_SECONDS = 3600
+    # Scope HSTS to the API host. Subdomain coverage and preload require domain-owner review.
+    if os.getenv("TRUST_HTTPS_PROXY", "").lower() == "true":
+        SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 # Custom User Model
+DEVICE_TOKENS = json.loads(os.getenv("DEVICE_TOKENS", "{}"))
+if not isinstance(DEVICE_TOKENS, dict) or any(
+    not isinstance(token, str) or len(token) < 32 or not token.isascii()
+    for token in DEVICE_TOKENS.values()
+):
+    raise ValueError("DEVICE_TOKENS must map device IDs to long ASCII secrets")
+
 AUTH_USER_MODEL = 'patients.CustomUser'
 
 
@@ -62,8 +77,6 @@ INSTALLED_APPS = [
     'rest_framework_simplejwt',
     'rest_framework_simplejwt.token_blacklist',
     'corsheaders',
-    'cloudinary_storage',
-    'cloudinary',
     
     # Project apps
     'patients',
@@ -90,7 +103,7 @@ ROOT_URLCONF = 'ashwini_backend.urls'
 TEMPLATES = [
     {
         'BACKEND': 'django.template.backends.django.DjangoTemplates',
-        'DIRS': [],
+        'DIRS': [BASE_DIR / 'templates'],
         'APP_DIRS': True,
         'OPTIONS': {
             'context_processors': [
@@ -109,6 +122,8 @@ WSGI_APPLICATION = 'ashwini_backend.wsgi.application'
 # Database
 # Use DATABASE_URL (Heroku/Render style) if provided, otherwise default to SQLite for dev
 DATABASE_URL = os.environ.get('DATABASE_URL')
+if not DEBUG and not (DATABASE_URL or "").startswith(("postgres://", "postgresql://")):
+    raise ImproperlyConfigured("Production requires a PostgreSQL DATABASE_URL")
 if DATABASE_URL:
     DATABASES = {
         'default': dj_database_url.parse(DATABASE_URL, conn_max_age=600)
@@ -157,38 +172,34 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/4.2/howto/static-files/
 
-STATIC_URL = 'static/'
+STATIC_URL = '/static/'
+STATICFILES_DIRS = [BASE_DIR / 'static']
 STATIC_ROOT = BASE_DIR / 'staticfiles'
 # Use WhiteNoise for static file serving in production
-STATICFILES_STORAGE = 'whitenoise.storage.CompressedManifestStaticFilesStorage'
-
-# Media files (User uploads)
-# In production, use Cloudinary for persistent storage
-if not DEBUG and os.getenv('CLOUDINARY_CLOUD_NAME') and cloudinary:
-    # Cloudinary Configuration
-    CLOUDINARY_STORAGE = {
-        'CLOUD_NAME': os.getenv('CLOUDINARY_CLOUD_NAME'),
-        'API_KEY': os.getenv('CLOUDINARY_API_KEY'),
-        'API_SECRET': os.getenv('CLOUDINARY_API_SECRET'),
-    }
-    
-    # Initialize cloudinary
-    if cloudinary:
-        cloudinary.config(
-            cloud_name=os.getenv('CLOUDINARY_CLOUD_NAME'),
-            api_key=os.getenv('CLOUDINARY_API_KEY'),
-            api_secret=os.getenv('CLOUDINARY_API_SECRET'),
-            secure=True
-        )
-    
-    DEFAULT_FILE_STORAGE = 'cloudinary_storage.storage.MediaCloudinaryStorage'
-    MEDIA_URL = '/media/'  # Cloudinary will handle the actual URL
-else:
-    # Local filesystem for development
-    MEDIA_URL = '/media/'
-    MEDIA_ROOT = BASE_DIR / 'media'
-    # Ensure media directories exist in development
-    os.makedirs(MEDIA_ROOT / 'reports', exist_ok=True)
+STORAGES = {
+    "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+    "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+}
+MEDIA_ROOT = BASE_DIR / "media"
+MEDIA_URL = "/media/"
+if not DEBUG:
+    required = ("CLOUDINARY_CLOUD_NAME", "CLOUDINARY_API_KEY", "CLOUDINARY_API_SECRET",
+                "AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT", "AZURE_DOCUMENT_INTELLIGENCE_KEY")
+    missing = [name for name in required if not os.getenv(name, "").strip()]
+    if missing:
+        raise ImproperlyConfigured("Missing production settings: " + ", ".join(missing))
+    if not os.environ["AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT"].startswith("https://"):
+        raise ImproperlyConfigured("Azure Document Intelligence requires HTTPS")
+    if bool(os.getenv("AZURE_OPENAI_API_KEY")) != bool(os.getenv("AZURE_OPENAI_ENDPOINT")):
+        raise ImproperlyConfigured("Configure both Azure OpenAI credentials or omit both")
+    import cloudinary
+    cloudinary.config(
+        cloud_name=os.environ["CLOUDINARY_CLOUD_NAME"],
+        api_key=os.environ["CLOUDINARY_API_KEY"],
+        api_secret=os.environ["CLOUDINARY_API_SECRET"],
+        secure=True,
+    )
+    STORAGES["default"] = {"BACKEND": "reports.storage.ReportCloudinaryStorage"}
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/4.2/ref/settings/#default-auto-field
@@ -210,8 +221,10 @@ REST_FRAMEWORK = {
         'rest_framework_simplejwt.authentication.JWTAuthentication',
         'rest_framework.authentication.SessionAuthentication',
     ],
-    # Note: We don't set DEFAULT_PERMISSION_CLASSES globally
-    # Instead, we apply permissions per-view or per-viewset
+    'DEFAULT_PERMISSION_CLASSES': [
+        'rest_framework.permissions.IsAuthenticated',
+        'patients.permissions.IsPortalAuthorized',
+    ],
 }
 
 # JWT Configuration
@@ -240,36 +253,19 @@ SIMPLE_JWT = {
 # In production: MUST set CORS_ALLOWED_ORIGINS environment variable
 # In development: Localhost URLs are automatically allowed when DEBUG=True
 
-CORS_ALLOWED_ORIGINS_ENV = os.environ.get('CORS_ALLOWED_ORIGINS')
-
-if CORS_ALLOWED_ORIGINS_ENV:
-    # Production: Use environment variable (comma-separated URLs)
-    CORS_ALLOWED_ORIGINS = [url.strip() for url in CORS_ALLOWED_ORIGINS_ENV.split(',') if url.strip()]
-elif DEBUG:
-    # Development only: Allow localhost URLs
-    CORS_ALLOWED_ORIGINS = [
-        "http://localhost:3000",  # Doctor's Portal (frontend-unified)
-        "http://localhost:3001",  # Development alternate port
-        "http://localhost:3002",  # Patient Portal (frontend-patient)
-        "http://localhost:3003",  # Patient Portal alternate port
-        "http://localhost:3004",  # Patient Portal alternate port 2
-        "http://localhost:4000",  # Registration Portal (frontend-main)
-        "http://localhost:4001",  # Registration Portal alternate port
-        "http://localhost:5173",  # Vite default port (patient portal)
-    ]
-else:
-    # Production without CORS_ALLOWED_ORIGINS set: Empty list (secure default)
-    CORS_ALLOWED_ORIGINS = []
-    print("WARNING: CORS_ALLOWED_ORIGINS not set in production! Set this environment variable.")
-
-# SECURITY NOTE: CORS_ALLOW_ALL_ORIGINS is set to True for Android mobile app compatibility
-# Mobile apps (Capacitor/React Native) require this setting as they don't send proper CORS headers
-# This is required for the frontend-patient-mobile Android application to connect to the backend
-# For web-only deployments, set CORS_ALLOW_ALL_ORIGINS=False and use CORS_ALLOWED_ORIGINS instead
-CORS_ALLOW_ALL_ORIGINS = True
-
-# Allow credentials for JWT authentication
-CORS_ALLOW_CREDENTIALS = True
+CORS_ALLOW_ALL_ORIGINS = False
+CORS_ALLOWED_ORIGINS = env_list("CORS_ALLOWED_ORIGINS")
+if not DEBUG:
+    if not CORS_ALLOWED_ORIGINS:
+        raise ImproperlyConfigured("Specify approved portal origins in CORS_ALLOWED_ORIGINS")
+    for origin in CORS_ALLOWED_ORIGINS:
+        parsed = urlsplit(origin)
+        if (parsed.scheme != "https" or not parsed.hostname or "*" in origin
+                or parsed.username is not None or origin != f"https://{parsed.netloc}"):
+            raise ImproperlyConfigured("Use exact HTTPS origins without paths in CORS_ALLOWED_ORIGINS")
+if DEBUG and not CORS_ALLOWED_ORIGINS:
+    CORS_ALLOWED_ORIGINS = [f"http://localhost:{p}" for p in (3000, 3002, 3003, 4000, 5173)]
+CORS_ALLOW_CREDENTIALS = False
 
 # Allow necessary headers for authentication and portal identification
 CORS_ALLOW_HEADERS = [

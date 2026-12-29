@@ -1,120 +1,53 @@
 import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
+import { ArrowRight, ArrowUpRight, Eye, EyeOff, LockKeyhole, UserRound } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import Brand from '../components/Brand';
+import Clinic from '../components/Clinic';
 
-const Login = () => {
-  const [username, setUsername] = useState('');
-  const [password, setPassword] = useState('');
-  const [isLoading, setIsLoading] = useState(false);
-  const [errorMessage, setErrorMessage] = useState('');
-  
-  const { login } = useAuth();
+export default function Login() {
+  const [visible, setVisible] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
   const navigate = useNavigate();
+  const { login } = useAuth();
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setErrorMessage('');
-    setIsLoading(true);
-
-    // Enforce patient ID format (PATxxxx)
-    if (!/^PAT\d{4,}$/i.test(username.trim())) {
-      setErrorMessage('Please enter a valid Patient ID (e.g., PAT0001).');
-      setIsLoading(false);
-      return;
-    }
+  async function submit(event) {
+    event.preventDefault();
+    const data = new FormData(event.currentTarget);
+    setBusy(true);
+    setError('');
     try {
-      const result = await login(username.trim().toUpperCase(), password);
-      if (result.success) {
-        navigate('/dashboard', { replace: true });
-      } else {
-        setErrorMessage(result.error || 'Login failed. Please try again.');
-      }
-    } catch (error) {
-      setErrorMessage('An unexpected error occurred. Please try again.');
+      const id = data.get('username').trim().toUpperCase();
+      if (!/^PAT\d{4,}$/.test(id)) return setError('Enter a patient ID such as PAT0001.');
+      const result = await login(id, data.get('password'));
+      if (!result.success) return setError(result.error);
+      navigate('/dashboard', { replace: true });
+    } catch (err) {
+      setError(err.message || 'Sign-in failed. Please try again.');
     } finally {
-      setIsLoading(false);
+      setBusy(false);
     }
-  };
+  }
 
-  return (
-    <div className="login-container">
-      <div className="login-card">
-        <div className="login-header">
-          <div className="logo">
-            <div className="logo-icon">🏥</div>
-            <h1>Ashwini</h1>
-          </div>
-          <h2>Patient Portal</h2>
-          <p>Access your medical records securely</p>
+  return <main className="signin">
+    <section className="login-panel">
+      <div className="login-sky"><Brand/><Clinic/></div>
+      <form onSubmit={submit}>
+        <div className="eyebrow">Patient portal</div>
+        <h1>Welcome back</h1>
+        <p>Sign in to view your health records.</p>
+        {error && <div role="alert" className="notice error">{error}</div>}
+        <label htmlFor="username">Patient ID</label>
+        <div className="control"><UserRound/><input id="username" name="username" autoCapitalize="characters" spellCheck={false} enterKeyHint="next" placeholder="e.g. PAT0001" autoComplete="username" required/></div>
+        <label htmlFor="password">Password</label>
+        <div className="control"><LockKeyhole/><input id="password" name="password" enterKeyHint="go" placeholder="Enter your password" type={visible ? 'text' : 'password'} autoComplete="current-password" required/>
+          <button type="button" className="icon-btn" aria-label={visible ? 'Hide password' : 'Show password'} onClick={() => setVisible(!visible)}>{visible ? <EyeOff/> : <Eye/>}</button>
         </div>
-
-        {errorMessage && (
-          <div className="alert alert-error">
-            <span className="alert-icon">⚠️</span>
-            <span>{errorMessage}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSubmit} className="login-form">
-          <div className="form-group">
-            <label htmlFor="username">Patient ID</label>
-            <input
-              type="text"
-              id="username"
-              value={username}
-              onChange={(e) => setUsername(e.target.value)}
-              placeholder="Enter your Patient ID (e.g., PAT0001)"
-              required
-              autoComplete="username"
-              disabled={isLoading}
-            />
-            <small className="form-text text-muted">
-              💡 Use your Patient ID provided during registration at the reception
-            </small>
-          </div>
-
-          <div className="form-group">
-            <label htmlFor="password">Password</label>
-            <input
-              type="password"
-              id="password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Enter your password"
-              required
-              autoComplete="current-password"
-              disabled={isLoading}
-            />
-          </div>
-
-          <button 
-            type="submit" 
-            className="btn btn-primary btn-block"
-            disabled={isLoading}
-          >
-            {isLoading ? (
-              <>
-                <span className="spinner-small"></span>
-                Logging in...
-              </>
-            ) : (
-              'Log In'
-            )}
-          </button>
-        </form>
-
-        <div className="login-footer">
-          <p>
-            Don't have an account? <Link to="/register" className="link-primary">Register here</Link>
-          </p>
-          <p className="text-muted" style={{ marginTop: '1rem' }}>
-            <span className="security-icon">🔒</span>
-            Secure login - Your data is protected
-          </p>
-        </div>
-      </div>
-    </div>
-  );
-};
-
-export default Login;
+        <button className="action primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <ArrowRight/></button>
+        <div className="auth-link">New to Ashwini? <Link to="/register">Create an account <ArrowUpRight size={16}/></Link></div>
+      </form>
+      <small>Need your patient ID? Ask the reception team.</small>
+    </section>
+  </main>;
+}

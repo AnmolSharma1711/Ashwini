@@ -5,7 +5,7 @@ class IsPortalAuthorized(permissions.BasePermission):
     """
     Custom permission to check if user's role matches the portal they're accessing.
     
-    This checks the Origin or X-Portal-Source header to determine which frontend
+    This checks the X-Portal-Source header to determine which frontend
     is making the request, then verifies the user's role is authorized for that portal.
     
     Portal Authorization Rules:
@@ -17,61 +17,15 @@ class IsPortalAuthorized(permissions.BasePermission):
     
     message = "Your role is not authorized to access this portal."
     
-    # Define which origins correspond to which portal
-    MAIN_PORTAL_ORIGINS = [
-        'http://localhost:4000',
-        'https://frontend-main.vercel.app',
-        # Add other main portal URLs as needed
-    ]
-    
-    UNIFIED_PORTAL_ORIGINS = [
-        'http://localhost:3000',
-        'https://frontend-unified.vercel.app',
-        # Add other unified portal URLs as needed
-    ]
-    
     def has_permission(self, request, view):
-        """
-        Check if the authenticated user's role is authorized for the requesting portal.
-        """
-        # Allow unauthenticated access to login/register endpoints
         if not request.user or not request.user.is_authenticated:
+            return False
+        if request.user.role == "ADMIN":
             return True
-        
-        # Get the origin from the request headers
-        origin = request.META.get('HTTP_ORIGIN', '')
-        portal_source = request.META.get('HTTP_X_PORTAL_SOURCE', '')
-        
-        user = request.user
-        role = getattr(user, 'role', None)
-        
-        # ADMIN can access everything
-        if role == 'ADMIN':
-            return True
-        
-        # Determine which portal is making the request
-        is_main_portal = origin in self.MAIN_PORTAL_ORIGINS or portal_source == 'frontend-main'
-        is_unified_portal = origin in self.UNIFIED_PORTAL_ORIGINS or portal_source == 'frontend-unified'
-        
-        # DOCTOR can only access unified portal
-        if role == 'DOCTOR':
-            if is_unified_portal:
-                return True
-            if is_main_portal:
-                self.message = "Doctors can only access the Doctor's portal (frontend-unified)."
-                return False
-        
-        # NURSE and RECEPTION can only access main portal
-        if role in ['NURSE', 'RECEPTION']:
-            if is_main_portal:
-                return True
-            if is_unified_portal:
-                self.message = f"{role.title()}s can only access the Registration portal (frontend-main)."
-                return False
-        
-        # PATIENT or unknown role - deny access
-        self.message = "You do not have permission to access this portal."
-        return False
+        portal = request.headers.get("X-Portal-Source")
+        if portal == "frontend-main":
+            return request.user.role in ("RECEPTION", "NURSE")
+        return portal == "frontend-unified" and request.user.role == "DOCTOR"
 
 
 class IsAdminUser(permissions.BasePermission):
@@ -117,3 +71,34 @@ class IsNurseReceptionOrAdmin(permissions.BasePermission):
             request.user.is_authenticated and
             getattr(request.user, 'role', None) in ['NURSE', 'RECEPTION', 'ADMIN']
         )
+
+class ClinicalAccess(IsPortalAuthorized):
+    """Staff may read records. Only reception and nursing staff capture new data."""
+
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if request.method in permissions.SAFE_METHODS:
+            return True
+        return IsNurseReceptionOrAdmin().has_permission(request, view)
+
+
+class PatientAccess(IsPortalAuthorized):
+    def has_permission(self, request, view):
+        if not super().has_permission(request, view):
+            return False
+        if view.action in ("prescription", "prescription_history", "assess_health"):
+            return IsDoctorOrAdmin().has_permission(request, view)
+        if view.action in ("create", "destroy"):
+            return IsNurseReceptionOrAdmin().has_permission(request, view)
+        return True
+
+
+class ReportAccess(ClinicalAccess):
+    def has_permission(self, request, view):
+        if view.action in ("update", "partial_update", "reanalyze"):
+            return (IsPortalAuthorized.has_permission(self, request, view)
+                    and IsDoctorOrAdmin().has_permission(request, view))
+        if view.action == "destroy":
+            return IsAdminUser().has_permission(request, view)
+        return super().has_permission(request, view)

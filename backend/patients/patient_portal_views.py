@@ -86,77 +86,36 @@ def patient_register_view(request):
     # Create user and patient profile in a transaction
     try:
         with transaction.atomic():
-            # Check if phone number is already associated with a user account
-            if patient_data.get('phone'):
-                existing_with_user = Patient.objects.filter(
-                    phone=patient_data['phone'],
-                    user__isnull=False  # Already has a user account
-                ).first()
-                
-                if existing_with_user:
-                    return Response(
-                        {
-                            'error': 'A patient account with this phone number already exists.',
-                            'message': 'Please login with your existing credentials or contact reception.'
-                        },
-                        status=status.HTTP_400_BAD_REQUEST
-                    )
-            
-            # Check if a patient with this phone number already exists (registered by reception)
-            existing_patient = None
-            if patient_data.get('phone'):
-                existing_patient = Patient.objects.filter(
-                    phone=patient_data['phone'],
-                    user__isnull=True  # Not yet linked to a user account
-                ).first()
-            
-            if existing_patient:
-                # Link the existing patient to this new user account
-                # But first create the user
-                user_serializer = UserRegistrationSerializer(data=user_data)
-                if not user_serializer.is_valid():
-                    return Response(user_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-                
-                user = user_serializer.save()
-                
-                # Link and update existing patient
-                existing_patient.user = user
-                existing_patient.name = patient_data['name']  # Update name if needed
-                existing_patient.age = patient_data['age']
-                existing_patient.gender = patient_data['gender']
-                if patient_data.get('address'):
-                    existing_patient.address = patient_data['address']
-                existing_patient.save()
-                patient = existing_patient
-                
-                # Ensure prescription exists for this patient
-                Prescription.objects.get_or_create(patient=patient, defaults={'medicines': []})
-                
-                message = 'Patient account linked to existing record successfully'
-            else:
-                # Create CustomUser first
-                user_serializer = UserRegistrationSerializer(data=user_data)
-                if not user_serializer.is_valid():
-                    return Response(user_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-                
-                user = user_serializer.save()
-                
-                # Create new Patient profile linked to this user
-                patient = Patient.objects.create(
-                    user=user,
-                    name=patient_data['name'],
-                    age=patient_data['age'],
-                    gender=patient_data['gender'],
-                    phone=patient_data.get('phone', ''),
-                    address=patient_data.get('address', ''),
-                    status='waiting'  # Default status
+            # A phone number is not proof of ownership of a medical record.
+            if patient_data.get("phone") and Patient.objects.filter(phone=patient_data["phone"]).exists():
+                return Response(
+                    {"error": "Contact reception to verify your identity and link your account."},
+                    status=status.HTTP_400_BAD_REQUEST,
                 )
-                
-                # Create empty prescription for this patient
-                Prescription.objects.create(patient=patient)
-                
-                message = 'Patient registered successfully'
-            
+
+            # Create CustomUser first
+            user_serializer = UserRegistrationSerializer(data=user_data)
+            if not user_serializer.is_valid():
+                return Response(user_serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
+            user = user_serializer.save()
+
+            # Create new Patient profile linked to this user
+            patient = Patient.objects.create(
+                user=user,
+                name=patient_data['name'],
+                age=patient_data['age'],
+                gender=patient_data['gender'],
+                phone=patient_data.get('phone', ''),
+                address=patient_data.get('address', ''),
+                status='waiting'  # Default status
+            )
+
+            # Create empty prescription for this patient
+            Prescription.objects.create(patient=patient)
+
+            message = 'Patient registered successfully'
+
             # Generate JWT tokens
             refresh = RefreshToken.for_user(user)
             
@@ -172,7 +131,7 @@ def patient_register_view(request):
             
     except Exception as e:
         return Response(
-            {'error': f'Registration failed: {str(e)}'},
+            {'error': 'Registration failed. Check your details or contact reception.'},
             status=status.HTTP_400_BAD_REQUEST
         )
 

@@ -1,15 +1,8 @@
 #!/usr/bin/env bash
-# exit on error
-set -o errexit
+set -euo pipefail
+cd "$(dirname "$0")"
 
-# Install Python dependencies
-pip install -r requirements.txt
-
-# Create media directory for file uploads
-mkdir -p media/reports
-
-# Collect static files (no database required)
+python -m pip install -r requirements.txt
+python -m pip check
+python manage.py check --deploy
 python manage.py collectstatic --no-input
-
-echo "Build completed successfully!"
-echo "Database migrations will run at startup when database is accessible."

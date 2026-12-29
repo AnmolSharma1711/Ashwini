@@ -1,569 +1,155 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import { getPatient, updatePatient, updatePrescription, getPatientReports, getReportAnalysis } from '../api';
+import React, { useEffect, useState } from 'react';
+import { Activity, CheckCheck, ClipboardPenLine, Clock3, Droplets, Files, HeartPulse, MapPin, Phone, Pill, Plus, Save, Thermometer, Trash2 } from 'lucide-react';
+import { getPatient, updatePatient, updatePrescription } from '../api';
+import Reports from './Reports';
 
-const PatientView = ({ patientId, onUpdate }) => {
+const blank = { name:'', dose:'', type:'Tablet', quantity:'Full' };
+const tabs = [['Notes', ClipboardPenLine], ['Prescription', Pill], ['Reports', Files]];
+const metrics = [
+  ['blood_pressure','Blood pressure','mmHg',Activity],
+  ['temperature','Temperature','°C',Thermometer],
+  ['spo2','SpO₂','%',Droplets],
+  ['heart_rate','Heart rate','bpm',HeartPulse]
+];
+const timestamp = value => new Date(value).toLocaleString('en-GB',{ day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit' });
+
+export default function PatientView({patientId, level, onComplete, setDirty, saving, setSaving, loadingQueue}) {
   const [patient, setPatient] = useState(null);
-  const [loading, setLoading] = useState(false);
-  const [message, setMessage] = useState({ type: '', text: '' });
-  const [reports, setReports] = useState([]);
-  const [selectedReport, setSelectedReport] = useState(null);
-  const [showReports, setShowReports] = useState(false);
-
-  // Form states
+  const [failed, setFailed] = useState(false);
+  const [attempt, retry] = useState(0);
+  const [tab, setTab] = useState('Notes');
+  const [message, setMessage] = useState(null);
   const [notes, setNotes] = useState('');
-  const [nextVisitDate, setNextVisitDate] = useState('');
-  const [medicines, setMedicines] = useState([]);
-  const [newMedicine, setNewMedicine] = useState({
-    name: '',
-    dose: '',
-    type: 'Tablet',
-    quantity: 'Full',
-  });
-
-  const showMessage = useCallback((type, text) => {
-    setMessage({ type, text });
-    setTimeout(() => setMessage({ type: '', text: '' }), 5000);
-  }, []);
-
-  const handleReportSelect = useCallback(async (reportId) => {
-    try {
-      const response = await getReportAnalysis(reportId);
-      setSelectedReport(response.data);
-    } catch (error) {
-      showMessage('error', 'Failed to load report analysis');
-    }
-  }, [showMessage]);
-
-  const fetchPatientReports = useCallback(async () => {
-    try {
-      const response = await getPatientReports(patientId);
-      setReports(response.data);
-      if (response.data.length > 0) {
-        handleReportSelect(response.data[0].id);
-      }
-    } catch (error) {
-      // Reports are optional, don't show error if none exist
-      setReports([]);
-    }
-  }, [patientId, handleReportSelect]);
-
-  const fetchPatientDetails = useCallback(async () => {
-    setLoading(true);
-    try {
-      const response = await getPatient(patientId);
-      const patientData = response.data;
-      setPatient(patientData);
-      setNotes(patientData.notes || '');
-      setNextVisitDate(patientData.next_visit_date || '');
-      setMedicines(patientData.prescription?.medicines || []);
-    } catch (error) {
-      showMessage('error', 'Failed to load patient details');
-    } finally {
-      setLoading(false);
-    }
-  }, [patientId, showMessage]);
+  const [date, setDate] = useState('');
+  const [items, setItems] = useState([]);
+  const [draft, setDraft] = useState(blank);
 
   useEffect(() => {
-    if (patientId) {
-      fetchPatientDetails();
-      fetchPatientReports();
-    }
-  }, [patientId, fetchPatientDetails, fetchPatientReports]);
+    let active = true;
+    setFailed(false);
+    getPatient(patientId).then(({data}) => {
+      if (!active) return;
+      setPatient(data);
+      setNotes(data.notes || '');
+      setDate(data.next_visit_date || '');
+      setItems(data.prescription?.medicines || []);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [patientId, attempt]);
 
-  const getStatusBadgeClass = (status) => {
-    switch (status) {
-      case 'completed':
-        return 'bg-success';
-      case 'processing':
-        return 'bg-info';
-      case 'failed':
-        return 'bg-danger';
-      default:
-        return 'bg-warning';
-    }
-  };
+  const notesChanged = notes !== (patient?.notes || '') || date !== (patient?.next_visit_date || '');
+  const pending = JSON.stringify(draft) !== JSON.stringify(blank);
+  const changed = JSON.stringify(items) !== JSON.stringify(patient?.prescription?.medicines || []);
+  const dirty = notesChanged || changed || pending;
+  useEffect(() => { setDirty(dirty); }, [dirty, setDirty]);
 
-  const handleAddMedicine = () => {
-    if (!newMedicine.name) {
-      showMessage('error', 'Please enter medicine name');
-      return;
-    }
+  if (!patient) return <div className="sheet vacant" role="status">
+    {failed ? <>Could not load the patient record.<button className="action secondary" onClick={() => retry(attempt+1)}>Try again</button></> : 'Loading record…'}
+  </div>;
 
-    setMedicines([...medicines, { ...newMedicine }]);
-    setNewMedicine({
-      name: '',
-      dose: '',
-      type: 'Tablet',
-      quantity: 'Full',
-    });
-  };
-
-  const handleRemoveMedicine = (index) => {
-    setMedicines(medicines.filter((_, i) => i !== index));
-  };
-
-  const handleSavePrescription = async () => {
-    setLoading(true);
+  const locked = saving || loadingQueue;
+  const measurement = patient.latest_measurement;
+  async function save(action) {
+    if (action === 'complete' && !window.confirm('Complete the consultation for ' + patient.name + ' (' + patient.patient_id + ')? This removes them from the active queue.')) return;
+    setMessage(null);
+    setSaving(true);
     try {
-      await updatePrescription(patientId, { medicines });
-      showMessage('success', 'Prescription saved successfully!');
-      fetchPatientDetails();
-    } catch (error) {
-      showMessage('error', 'Failed to save prescription');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleSaveNotesAndVisit = async () => {
-    setLoading(true);
-    try {
-      const dataToUpdate = {
-        notes: notes,
-      };
-      
-      if (nextVisitDate) {
-        dataToUpdate.next_visit_date = nextVisitDate;
+      if (action === 'complete') {
+        await updatePatient(patientId, {status:'completed'});
+        onComplete();
+      } else if (action === 'notes') {
+        const values = { notes, next_visit_date:date || null };
+        await updatePatient(patientId, values);
+        setPatient({...patient, ...values});
+        setMessage({text:'Notes and next visit saved.'});
+      } else {
+        await updatePrescription(patientId, {medicines:items});
+        setPatient({...patient, prescription:{medicines:items}});
+        setMessage({text:'Prescription saved.'});
       }
-
-      await updatePatient(patientId, dataToUpdate);
-      showMessage('success', 'Notes and next visit date saved!');
-      fetchPatientDetails();
-    } catch (error) {
-      showMessage('error', 'Failed to save notes');
+    } catch {
+      setMessage({error:true, text:action === 'complete' ? 'Could not complete the consultation. Try again.' : 'Could not save changes. Your draft is still here.'});
     } finally {
-      setLoading(false);
+      setSaving(false);
     }
-  };
-
-  const handleMarkCompleted = async () => {
-    if (!window.confirm('Mark this patient as completed?')) {
-      return;
-    }
-
-    setLoading(true);
-    try {
-      await updatePatient(patientId, { status: 'completed' });
-      showMessage('success', 'Patient marked as completed!');
-      if (onUpdate) onUpdate();
-    } catch (error) {
-      showMessage('error', 'Failed to update patient status');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  if (loading && !patient) {
-    return (
-      <div className="text-center mt-5">
-        <div className="spinner-border" role="status">
-          <span className="visually-hidden">Loading...</span>
-        </div>
-      </div>
-    );
   }
 
-  if (!patient) {
-    return null;
+  function add(event) {
+    event.preventDefault();
+    if (!draft.name.trim()) return;
+    setItems([...items, {...draft, name:draft.name.trim()}]);
+    setDraft(blank);
+    setMessage(null);
   }
 
-  return (
-    <div className="patient-view">
-      {/* Alert Message */}
-      {message.text && (
-        <div className={`alert alert-${message.type === 'success' ? 'success' : 'danger'} alert-dismissible fade show`} role="alert">
-          {message.text}
-          <button type="button" className="btn-close" onClick={() => setMessage({ type: '', text: '' })}></button>
-        </div>
-      )}
-
-      <div className="row">
-        {/* Left Column - Patient Info & Vitals */}
-        <div className="col-md-6">
-          {/* Patient Demographics */}
-          <div className="card mb-3 patient-card">
-            <div className="card-header bg-primary text-white">
-              <h5 className="mb-0">Patient Information</h5>
-            </div>
-            <div className="card-body">
-              <table className="table table-sm">
-                <tbody>
-                  <tr>
-                    <th>ID:</th>
-                    <td>{patient.id}</td>
-                  </tr>
-                  <tr>
-                    <th>Name:</th>
-                    <td><strong>{patient.name}</strong></td>
-                  </tr>
-                  <tr>
-                    <th>Age:</th>
-                    <td>{patient.age} years</td>
-                  </tr>
-                  <tr>
-                    <th>Gender:</th>
-                    <td>{patient.gender}</td>
-                  </tr>
-                  <tr>
-                    <th>Phone:</th>
-                    <td>{patient.phone || 'N/A'}</td>
-                  </tr>
-                  <tr>
-                    <th>Address:</th>
-                    <td>{patient.address || 'N/A'}</td>
-                  </tr>
-                  <tr>
-                    <th>Reason for Visit:</th>
-                    <td>{patient.reason || 'N/A'}</td>
-                  </tr>
-                  <tr>
-                    <th>Visit Time:</th>
-                    <td>{new Date(patient.visit_time).toLocaleString()}</td>
-                  </tr>
-                  <tr>
-                    <th>Status:</th>
-                    <td>
-                      <span className={`badge ${
-                        patient.status === 'waiting' ? 'bg-warning' :
-                        patient.status === 'checking' ? 'bg-info' :
-                        patient.status === 'examined' ? 'bg-primary' : 'bg-success'
-                      }`}>
-                        {patient.status}
-                      </span>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </div>
-
-          {/* Latest Vitals */}
-          <div className="card mb-3">
-            <div className="card-header bg-info text-white">
-              <h5 className="mb-0">Latest Vital Signs</h5>
-            </div>
-            <div className="card-body">
-              {patient.latest_measurement ? (
-                <div className="vitals-grid">
-                  <div className="vital-box">
-                    <div className="vital-label">Blood Pressure</div>
-                    <div className="vital-value">
-                      {patient.latest_measurement.blood_pressure || 'N/A'}
-                    </div>
-                  </div>
-                  <div className="vital-box">
-                    <div className="vital-label">Temperature (°C)</div>
-                    <div className="vital-value">
-                      {patient.latest_measurement.temperature || 'N/A'}
-                    </div>
-                  </div>
-                  <div className="vital-box">
-                    <div className="vital-label">SpO₂ (%)</div>
-                    <div className="vital-value">
-                      {patient.latest_measurement.spo2 || 'N/A'}
-                    </div>
-                  </div>
-                  <div className="vital-box">
-                    <div className="vital-label">Heart Rate (bpm)</div>
-                    <div className="vital-value">
-                      {patient.latest_measurement.heart_rate || 'N/A'}
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <p className="text-muted text-center mb-0">No measurements recorded</p>
-              )}
-            </div>
-          </div>
-
-          {/* Doctor's Notes */}
-          <div className="card mb-3">
-            <div className="card-header bg-success text-white">
-              <h5 className="mb-0">Doctor's Notes</h5>
-            </div>
-            <div className="card-body">
-              <div className="mb-3">
-                <label className="form-label">Clinical Notes</label>
-                <textarea
-                  className="form-control"
-                  rows="5"
-                  value={notes}
-                  onChange={(e) => setNotes(e.target.value)}
-                  placeholder="Enter clinical observations, diagnosis, treatment plan..."
-                />
-              </div>
-
-              <div className="mb-3">
-                <label className="form-label">Next Visit Date</label>
-                <input
-                  type="date"
-                  className="form-control"
-                  value={nextVisitDate}
-                  onChange={(e) => setNextVisitDate(e.target.value)}
-                />
-              </div>
-
-              <button
-                className="btn btn-success w-100"
-                onClick={handleSaveNotesAndVisit}
-                disabled={loading}
-              >
-                {loading ? 'Saving...' : 'Save Notes & Next Visit'}
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Right Column - Prescription */}
-        <div className="col-md-6">
-          <div className="card mb-3">
-            <div className="card-header bg-warning">
-              <h5 className="mb-0">Prescription Management</h5>
-            </div>
-            <div className="card-body">
-              {/* Current Medicines List */}
-              <h6>Current Medicines:</h6>
-              {medicines.length === 0 ? (
-                <p className="text-muted">No medicines prescribed yet</p>
-              ) : (
-                <div className="mb-3">
-                  {medicines.map((med, index) => (
-                    <div key={index} className="medicine-item mb-2 p-2 bg-light rounded">
-                      <div className="d-flex justify-content-between align-items-start">
-                        <div>
-                          <strong>{med.name}</strong>
-                          <div className="small text-muted">
-                            <span className="badge bg-secondary me-1">{med.type}</span>
-                            Dose: {med.dose} | Quantity: {med.quantity}
-                          </div>
-                        </div>
-                        <button
-                          className="btn btn-sm btn-danger"
-                          onClick={() => handleRemoveMedicine(index)}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              <hr />
-
-              {/* Add New Medicine Form */}
-              <h6>Add New Medicine:</h6>
-              <div className="row g-2 mb-2">
-                <div className="col-12">
-                  <input
-                    type="text"
-                    className="form-control"
-                    placeholder="Medicine Name"
-                    value={newMedicine.name}
-                    onChange={(e) => setNewMedicine({ ...newMedicine, name: e.target.value })}
-                  />
-                </div>
-                <div className="col-12">
-                  <input
-                    type="text"
-                    className="form-control"
-                    placeholder="Dose (e.g., once a day, twice a day)"
-                    value={newMedicine.dose}
-                    onChange={(e) => setNewMedicine({ ...newMedicine, dose: e.target.value })}
-                  />
-                </div>
-                <div className="col-6">
-                  <select
-                    className="form-select"
-                    value={newMedicine.type}
-                    onChange={(e) => setNewMedicine({ ...newMedicine, type: e.target.value })}
-                  >
-                    <option value="Tablet">Tablet</option>
-                    <option value="Capsule">Capsule</option>
-                    <option value="Serum">Serum</option>
-                    <option value="Syrup">Syrup</option>
-                    <option value="Injection">Injection</option>
-                    <option value="Drops">Drops</option>
-                  </select>
-                </div>
-                <div className="col-6">
-                  <select
-                    className="form-select"
-                    value={newMedicine.quantity}
-                    onChange={(e) => setNewMedicine({ ...newMedicine, quantity: e.target.value })}
-                  >
-                    <option value="Full">Full</option>
-                    <option value="Half">Half</option>
-                    <option value="5ml">5ml</option>
-                    <option value="10ml">10ml</option>
-                    <option value="15ml">15ml</option>
-                    <option value="1 drop">1 drop</option>
-                    <option value="2 drops">2 drops</option>
-                  </select>
-                </div>
-              </div>
-
-              <button
-                className="btn btn-outline-primary w-100 mb-3"
-                onClick={handleAddMedicine}
-              >
-                + Add Medicine
-              </button>
-
-              <button
-                className="btn btn-warning w-100"
-                onClick={handleSavePrescription}
-                disabled={loading}
-              >
-                {loading ? 'Saving...' : 'Save All Changes to Prescription'}
-              </button>
-            </div>
-          </div>
-
-          {/* Medical Report Analysis */}
-          <div className="card mb-3">
-            <div className="card-header bg-primary text-white d-flex justify-content-between align-items-center">
-              <h5 className="mb-0">
-                <i className="bi bi-file-medical"></i> Medical Report Analysis
-              </h5>
-              <button
-                className="btn btn-sm btn-light"
-                onClick={() => setShowReports(!showReports)}
-              >
-                {showReports ? 'Hide' : 'Show'} ({reports.length})
-              </button>
-            </div>
-            {showReports && (
-              <div className="card-body">
-                {reports.length === 0 ? (
-                  <div className="text-center text-muted py-3">
-                    <i className="bi bi-inbox" style={{ fontSize: '2rem' }}></i>
-                    <p className="mt-2 mb-0">No reports uploaded yet</p>
-                    <small>Upload reports from the Health Monitoring Station</small>
-                  </div>
-                ) : (
-                  <div>
-                    {/* Report Selection */}
-                    <div className="mb-3">
-                      <label className="form-label"><strong>Select Report:</strong></label>
-                      <select
-                        className="form-select"
-                        onChange={(e) => handleReportSelect(e.target.value)}
-                        value={selectedReport?.id || ''}
-                      >
-                        {reports.map((report) => (
-                          <option key={report.id} value={report.id}>
-                            Report #{report.id} - {new Date(report.uploaded_at).toLocaleDateString()} -{' '}
-                            <span className={getStatusBadgeClass(report.analysis_status)}>
-                              {report.analysis_status}
-                            </span>
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Report Details */}
-                    {selectedReport && (
-                      <div>
-                        {/* Status */}
-                        <div className="mb-3">
-                          <strong>Status: </strong>
-                          <span className={`badge ${getStatusBadgeClass(selectedReport.analysis_status)}`}>
-                            {selectedReport.analysis_status}
-                          </span>
-                          {selectedReport.confidence_score && (
-                            <span className="ms-2">
-                              <strong>Confidence: </strong>
-                              {(selectedReport.confidence_score * 100).toFixed(1)}%
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Key Phrases */}
-                        {selectedReport.key_phrases_list && selectedReport.key_phrases_list.length > 0 && (
-                          <div className="mb-3">
-                            <h6 className="text-primary">
-                              <i className="bi bi-key"></i> Key Medical Phrases:
-                            </h6>
-                            <div className="bg-light p-2 rounded" style={{ maxHeight: '200px', overflowY: 'auto' }}>
-                              <ul className="mb-0 small">
-                                {selectedReport.key_phrases_list.map((phrase, index) => (
-                                  <li key={index} className="mb-1">
-                                    <span className="badge bg-info text-dark me-2">{index + 1}</span>
-                                    {phrase}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Extracted Text */}
-                        {selectedReport.extracted_text && (
-                          <div className="mb-3">
-                            <h6 className="text-primary">
-                              <i className="bi bi-file-medical"></i> Medical Report Summary
-                            </h6>
-                            <div className="bg-white p-3 rounded border" style={{ maxHeight: '500px', overflowY: 'auto' }}>
-                              <ReactMarkdown
-                                remarkPlugins={[remarkGfm]}
-                                className="markdown-content"
-                                components={{
-                                  h1: ({children}) => <h4 className="text-primary mt-3 mb-2">{children}</h4>,
-                                  h2: ({children}) => <h5 className="text-secondary mt-3 mb-2">{children}</h5>,
-                                  h3: ({children}) => <h6 className="text-dark mt-2 mb-1">{children}</h6>,
-                                  p: ({children}) => <p className="mb-2">{children}</p>,
-                                  ul: ({children}) => <ul className="mb-2">{children}</ul>,
-                                  li: ({children}) => <li className="mb-1">{children}</li>,
-                                  strong: ({children}) => <strong className="text-dark">{children}</strong>,
-                                  hr: () => <hr className="my-3" />,
-                                  table: ({children}) => <table className="table table-sm table-bordered">{children}</table>
-                                }}
-                              >
-                                {selectedReport.extracted_text}
-                              </ReactMarkdown>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Doctor Notes on Report */}
-                        {selectedReport.doctor_notes && (
-                          <div className="alert alert-info small mb-0">
-                            <strong>Doctor's Notes:</strong> {selectedReport.doctor_notes}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Complete Consultation */}
-          <div className="card">
-            <div className="card-header bg-danger text-white">
-              <h5 className="mb-0">Complete Consultation</h5>
-            </div>
-            <div className="card-body">
-              <p className="mb-2">
-                Mark this patient's consultation as completed. This will move them out of the active queue.
-              </p>
-              <button
-                className="btn btn-danger w-100"
-                onClick={handleMarkCompleted}
-                disabled={loading}
-              >
-                Mark as Completed
-              </button>
-            </div>
-          </div>
-        </div>
+  return <div className="chart">
+    <section className="profile sheet">
+      <div className="identity">
+        <span className="initial">{patient.name.split(/\s+/).slice(0,2).map(n => n[0])}</span>
+        <div><h2>{patient.name}</h2><div>{patient.patient_id} · {patient.age} years · {patient.gender}</div></div>
+        <span className={'tag '+patient.health_status}>{level || 'Unassessed'}</span>
       </div>
-    </div>
-  );
-};
-
-export default PatientView;
+      <div className="facts">
+        <span><Clock3/>{timestamp(patient.visit_time)} · {patient.status}</span>
+        <span><Phone/>{patient.phone || 'No phone on file'}</span>
+        <span><MapPin/>{patient.address || 'No address on file'}</span>
+      </div>
+      <div className="reason"><strong>Reason for visit</strong> {patient.reason || 'Not recorded'}</div>
+    </section>
+    <section className="sheet vital-panel">
+      <div className="line"><h3>Latest vitals</h3><small>{measurement ? timestamp(measurement.timestamp) : 'No measurements recorded'}</small></div>
+      <div className="metrics">
+        {metrics.map(([key,label,unit,Icon]) => <div key={key}>
+          <span><Icon/>{label}</span>
+          <strong>{measurement?.[key] ?? '—'}</strong> <small>{unit}</small>
+        </div>)}
+      </div>
+    </section>
+    <section className="sheet consultation">
+      <nav aria-label="Consultation sections">
+        {tabs.map(([name,Icon]) => <button key={name} aria-pressed={name===tab} onClick={() => {setTab(name);setMessage(null);}} disabled={saving}>
+          <Icon/>{name}{((name === 'Notes' && notesChanged) || (name === 'Prescription' && (changed || pending))) && <span title="Unsaved changes"> •</span>}
+        </button>)}
+      </nav>
+      <fieldset className="editor" disabled={locked} onChange={() => setMessage(null)}>
+        {tab === 'Notes' && <>
+          <label>Clinical notes<textarea rows={4} placeholder="Observations, diagnosis and treatment plan" value={notes} onChange={e => setNotes(e.target.value)}/></label>
+          <div className="line note-actions">
+            <label>Next visit date<input type="date" value={date} onChange={e => setDate(e.target.value)}/></label>
+            <button className="action primary" disabled={!notesChanged} onClick={() => save('notes')}><Save/>Save notes</button>
+          </div>
+        </>}
+        {tab === 'Prescription' && <>
+          <h3>Medicines ({items.length})</h3>
+          {items.map((med,i) => <div key={i} className="line medicine">
+            <div><strong>{med.name}</strong><div>{[med.type,med.quantity,med.dose].filter(Boolean).join(' · ')}</div></div>
+            <button className="icon-btn" aria-label={'Remove '+med.name} onClick={() => {setItems(items.filter((_,j) => i!==j));setMessage(null);}}><Trash2/></button>
+          </div>)}
+          <form className="medicine-form" onSubmit={add}>
+            <label>Medicine name<input required value={draft.name} onChange={e => setDraft({...draft,name:e.target.value})}/></label>
+            <label>Dose<input value={draft.dose} onChange={e => setDraft({...draft,dose:e.target.value})}/></label>
+            <label>Type<select value={draft.type} onChange={e => setDraft({...draft,type:e.target.value})}>
+              {['Tablet','Capsule','Serum','Syrup','Injection','Drops'].map(x => <option key={x}>{x}</option>)}
+            </select></label>
+            <label>Quantity<select value={draft.quantity} onChange={e => setDraft({...draft,quantity:e.target.value})}>
+              {['Full','Half','5ml','10ml','15ml','1 drop','2 drops'].map(x => <option key={x}>{x}</option>)}
+            </select></label>
+            <div className="rx-actions">
+              {pending && <button type="button" onClick={() => setDraft(blank)}>Clear entry</button>}
+              <button className="action secondary" disabled={!draft.name.trim()}><Plus/>Add medicine</button>
+            </div>
+          </form>
+          <div className="line"><small>{pending ? 'Add or clear the entry before saving.' : ''}</small>
+            <button className="action primary" disabled={!changed || pending} onClick={() => save('rx')}><Save/>Save prescription</button>
+          </div>
+        </>}
+        {tab === 'Reports' && <Reports patientId={patientId}/>}
+        {message && <div className={'notice'+(message.error?' error':'')} role="status">{message.text}</div>}
+      </fieldset>
+    </section>
+    <footer className="line">
+      <small>{dirty ? 'Save or discard your edits before completing the visit.' : 'Completing this visit removes the patient from the queue.'}</small>
+      <button className="action secondary" disabled={dirty || locked} onClick={() => save('complete')}><CheckCheck/>Complete consultation</button>
+    </footer>
+  </div>;
+}

@@ -1,8 +1,9 @@
+from rest_framework.decorators import permission_classes
+from patients.permissions import ClinicalAccess, ReportAccess
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view, action
 from rest_framework.response import Response
 from django.shortcuts import get_object_or_404
-import os
 import logging
 
 from .models import Report
@@ -25,6 +26,7 @@ class ReportViewSet(viewsets.ModelViewSet):
     - DELETE /api/reports/{id}/ - Delete report
     """
     
+    permission_classes = [ReportAccess]
     queryset = Report.objects.all()
     
     def get_serializer_class(self):
@@ -40,16 +42,16 @@ class ReportViewSet(viewsets.ModelViewSet):
         serializer.is_valid(raise_exception=True)
         
         # Save the report
-        report = serializer.save(analysis_status='pending')
+        report = serializer.save(analysis_status='pending', uploaded_by=request.user.username)
         
         # Trigger analysis asynchronously
         # In production, consider using Celery or similar task queue
         try:
             self._analyze_report(report)
         except Exception as e:
-            logger.error(f"Error analyzing report {report.id}: {str(e)}")
+            logger.error("Report processing failed (%s)", type(e).__name__)
             report.analysis_status = 'failed'
-            report.error_message = str(e)
+            report.error_message = "Analysis failed."
             report.save()
         
         # Return the report with updated status
@@ -71,12 +73,9 @@ class ReportViewSet(viewsets.ModelViewSet):
             report.save()
             return
         
-        # Get the file URL (works with both local storage and Cloudinary)
-        file_url = report.report_image.url
-        
-        # Analyze the document
-        result = service.analyze_document(file_url)
-        
+        with report.report_image.open("rb") as stream:
+            result = service.analyze_document_from_bytes(stream.read())
+
         if result['success']:
             report.extracted_text = result['extracted_text']
             report.key_phrases = result['key_phrases']
@@ -85,7 +84,7 @@ class ReportViewSet(viewsets.ModelViewSet):
             report.error_message = None
         else:
             report.analysis_status = 'failed'
-            report.error_message = result.get('error', 'Unknown error occurred')
+            report.error_message = "Analysis failed."
         
         report.save()
     
@@ -103,12 +102,13 @@ class ReportViewSet(viewsets.ModelViewSet):
             return Response(serializer.data)
         except Exception as e:
             return Response(
-                {'error': str(e)},
+                {'error': 'Analysis failed.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 
 
 @api_view(['GET', 'POST'])
+@permission_classes([ClinicalAccess])
 def patient_reports_list(request, patient_id):
     """
     Get all reports for a patient or create a new one.
@@ -132,39 +132,20 @@ def patient_reports_list(request, patient_id):
         try:
             # For file uploads, use request.FILES instead of request.data
             report_image = request.FILES.get('report_image')
-            uploaded_by = request.data.get('uploaded_by', 'system')
-            
-            logger.info(f"=== Report Upload Debug ===")
-            logger.info(f"request.FILES keys: {list(request.FILES.keys())}")
-            logger.info(f"request.data keys: {list(request.data.keys())}")
+            uploaded_by = request.user.username
             
             if not report_image:
-                logger.error("No report image in request.FILES")
-                return Response(
-                    {'error': 'No report image provided'},
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-            
-            logger.info(f"File name: {report_image.name}")
-            logger.info(f"File size: {report_image.size} bytes")
-            logger.info(f"Content type: {report_image.content_type}")
-            
-            # Try to validate if it's an image using Pillow
-            try:
-                from PIL import Image
-                report_image.seek(0)
-                img = Image.open(report_image)
-                logger.info(f"Image format: {img.format}, Size: {img.size}, Mode: {img.mode}")
-                report_image.seek(0)  # Reset for Django to use
-            except Exception as img_error:
-                logger.error(f"Pillow image validation failed: {img_error}")
-            
+                return Response({"error": "Report file required."}, status=400)
+
             data = {
                 'patient': patient.id,
                 'report_image': report_image,
                 'uploaded_by': uploaded_by
             }
             
+            if report_image.size > 10 * 1024 * 1024:
+                return Response({"error": "File exceeds 10 MB."}, status=400)
+
             # Read file data for Azure analysis BEFORE saving to Cloudinary
             # This avoids URL access issues with Cloudinary
             report_image.seek(0)
@@ -205,16 +186,16 @@ def patient_reports_list(request, patient_id):
                                 report.error_message = None
                             else:
                                 report.analysis_status = 'failed'
-                                report.error_message = result.get('error', 'Unknown error')
+                                report.error_message = "Analysis failed."
                             report.save()
                         else:
                             report.analysis_status = 'failed'
                             report.error_message = "Azure Document Intelligence is not configured"
                             report.save()
                     except Exception as e:
-                        logger.error(f"Error analyzing report {report.id}: {str(e)}")
+                        logger.error("Report processing failed (%s)", type(e).__name__)
                         report.analysis_status = 'failed'
-                        report.error_message = str(e)
+                        report.error_message = "Analysis failed."
                         report.save()
                 else:
                     # File too large for Azure - mark as failed with helpful message
@@ -226,13 +207,12 @@ def patient_reports_list(request, patient_id):
                 output_serializer = ReportSerializer(report)
                 return Response(output_serializer.data, status=status.HTTP_201_CREATED)
             
-            logger.error(f"Serializer validation failed: {serializer.errors}")
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
             
         except Exception as e:
-            logger.error(f"Error uploading report: {str(e)}", exc_info=True)
+            logger.error("Report processing failed (%s)", type(e).__name__)
             return Response(
-                {'error': f'Failed to upload report: {str(e)}'},
+                {'error': 'Unable to store report.'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
 

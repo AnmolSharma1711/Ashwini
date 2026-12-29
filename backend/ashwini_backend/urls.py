@@ -9,9 +9,14 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 from django.http import JsonResponse
+from django.db import connection, DatabaseError
 
 def health_check(request):
-    """Health check endpoint for deployment platforms"""
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+    except DatabaseError:
+        return JsonResponse({"status": "unavailable"}, status=503)
     return JsonResponse({'status': 'healthy', 'service': 'ashwini-backend'})
 
 urlpatterns = [

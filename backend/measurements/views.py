@@ -1,3 +1,5 @@
+from rest_framework.decorators import permission_classes
+from patients.permissions import ClinicalAccess
 from rest_framework import viewsets, status
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
@@ -28,6 +30,7 @@ def patient_measurements_latest(request, patient_id):
 
 
 @api_view(['GET', 'POST'])
+@permission_classes([ClinicalAccess])
 def patient_measurements_list(request, patient_id):
     """
     Get all measurements for a patient or create a new one.
@@ -54,8 +57,7 @@ def patient_measurements_list(request, patient_id):
     elif request.method == 'POST':
         serializer = MeasurementCreateSerializer(data=request.data)
         if serializer.is_valid():
-            # Use source from request if provided, otherwise default to 'manual'
-            source = request.data.get('source', 'manual')
+            source = 'manual'
             measurement = serializer.save(
                 patient=patient,
                 source=source

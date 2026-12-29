@@ -23,9 +23,15 @@ class LatestMeasurementSerializer(serializers.ModelSerializer):
 class PatientListSerializer(serializers.ModelSerializer):
     """Serializer for patient list view - lightweight."""
     
+    has_account = serializers.SerializerMethodField()
+
+    def get_has_account(self, patient):
+        return patient.user_id is not None
+
     class Meta:
         model = Patient
         fields = [
+            "has_account",
             'id', 'patient_id', 'name', 'age', 'gender', 'phone', 'status', 'visit_time', 
             'reason', 'health_status', 'priority_score', 'last_assessment_time'
         ]
@@ -45,9 +51,15 @@ class PatientDetailSerializer(serializers.ModelSerializer):
     latest_measurement = serializers.SerializerMethodField()
     prescription = PrescriptionSerializer(read_only=True)
     
+    has_account = serializers.SerializerMethodField()
+
+    def get_has_account(self, patient):
+        return patient.user_id is not None
+
     class Meta:
         model = Patient
         fields = [
+            "has_account",
             'id', 'patient_id', 'name', 'age', 'gender', 'phone', 'address', 'reason',
             'visit_time', 'status', 'notes', 'next_visit_date',
             'latest_measurement', 'prescription', 

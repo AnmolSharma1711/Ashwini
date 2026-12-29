@@ -5,6 +5,7 @@
 #include <WiFi.h>
 #include <WiFiManager.h>
 #include <HTTPClient.h>
+#include <WiFiClientSecure.h>
 #include "MAX30105.h"
 #include "keys.h"
 #include "secrets.h" // Change this line to include secrets.h or keys.h
@@ -353,9 +354,12 @@ float readHeartRateAndSpO2() {
 
 // ==================== DJANGO API ====================
 void pollForCommand() {
+  WiFiClientSecure client;
+  client.setCACert(backendRootCA);
   HTTPClient http;
   
-  http.begin(apiCommandEndpoint);
+  if (!http.begin(client, apiCommandEndpoint)) return;
+  http.addHeader("X-Device-Token", deviceToken);
   int httpCode = http.GET();
   
   if (httpCode > 0 && httpCode == 200) {
@@ -397,26 +401,30 @@ void pollForCommand() {
 }
 
 void sendToDjango(float ambient, float object, int heartRate, int spO2) {
+  WiFiClientSecure client;
+  client.setCACert(backendRootCA);
   HTTPClient http;
   
   Serial.println("\n╔════════════════════════════════════════╗");
   Serial.println("║      Sending Data to Django API       ║");
   Serial.println("╚════════════════════════════════════════╝");
   
-  http.begin(apiMeasurementEndpoint);
+  if (!http.begin(client, apiMeasurementEndpoint)) return;
+  http.addHeader("X-Device-Token", deviceToken);
   http.addHeader("Content-Type", "application/json");
   
   // Create JSON payload for Django API
   // Format: POST /api/devices/<device_id>/measurements/
   String jsonPayload = "{";
+  jsonPayload += "\"session_id\":" + String(currentSessionId) + ",";
   jsonPayload += "\"patient_id\":" + String(currentPatientId) + ",";
   jsonPayload += "\"temperature\":" + String(object, 1) + ",";
   jsonPayload += "\"heart_rate\":" + String(heartRate) + ",";
   jsonPayload += "\"spo2\":" + String(spO2);
   jsonPayload += "}";
   
-  Serial.println("📦 Payload:");
-  Serial.println(jsonPayload);
+
+
   
   int httpCode = http.POST(jsonPayload);
   

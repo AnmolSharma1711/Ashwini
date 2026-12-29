@@ -1,630 +1,192 @@
-import React, { useState, useEffect, useCallback } from "react";
-import {
-	getPatients,
-	getPatient,
-	updatePatient,
-	createMeasurement,
-	getLatestMeasurement,
-	createMeasurementSession,
-} from "../api";
+import React, {useEffect, useState} from 'react';
+import {Activity, CheckCheck, HeartPulse, Thermometer, Droplets, Radio, PenLine, Save, Play, RefreshCw, History} from 'lucide-react';
+import {createMeasurement, createMeasurementSession, getAllMeasurements, getLatestMeasurement, updatePatient} from '../api';
+import {Notice, stamp} from './StationFeedback';
 
-const HealthMonitoringStation = () => {
-	const [patients, setPatients] = useState([]);
-	const [selectedPatient, setSelectedPatient] = useState(null);
-	const [latestMeasurement, setLatestMeasurement] = useState(null);
-	const [loading, setLoading] = useState(false);
-	const [message, setMessage] = useState({ type: "", text: "" });
-	const [deviceMeasuring, setDeviceMeasuring] = useState(false);
-	// eslint-disable-next-line no-unused-vars
-	const [sessionId, setSessionId] = useState(null);
+const metrics = [
+  ['blood_pressure','Blood pressure','mmHg',Activity,'120/80'],
+  ['heart_rate','Heart rate','bpm',HeartPulse,'72'],
+  ['temperature','Temperature','°C',Thermometer,'36.4'],
+  ['spo2','Oxygen saturation','%',Droplets,'98']
+];
+const blank = {blood_pressure:'',heart_rate:'',temperature:'',spo2:''};
 
-	// Measurement form state
-	const [measurementData, setMeasurementData] = useState({
-		blood_pressure: "",
-		temperature: "",
-		spo2: "",
-		heart_rate: "",
-	});
+export default function HealthMonitoringStation({patient, updateStatus, busy, setBusy, setDraft}) {
+  const [values,setValues] = useState(blank);
+  const [readings,setReadings] = useState([]);
+  const [message,setMessage] = useState(null);
+  const [loading,setLoading] = useState(true);
+  const [failed,setFailed] = useState(false);
+  const [refresh,setRefresh] = useState(0);
+  const [session,setSession] = useState(null);
+  const [device,setDevice] = useState(false);
+  const latest = readings[0];
+  const dirty = Object.values(values).some(value => value.trim());
+  const locked = busy || loading;
+  const id = patient.id;
 
-	const showMessage = useCallback((type, text) => {
-		setMessage({ type, text });
-		setTimeout(() => setMessage({ type: "", text: "" }), 5000);
-	}, []);
+  useEffect(() => { setDraft(dirty); },[dirty,setDraft]);
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    getAllMeasurements(id).then(({data}) => {
+      if (active) { setReadings(data); setFailed(false); }
+    }).catch(() => { if (active) setFailed(true); })
+      .finally(() => { if (active) setLoading(false); });
+    return () => { active = false; };
+  },[id,refresh]);
 
-	const loadPatientDetails = useCallback(async (patientId) => {
-		setLoading(true);
-		try {
-			const response = await getPatient(patientId);
-			setSelectedPatient(response.data);
-		} catch (error) {
-			showMessage("error", "Failed to load patient details");
-		} finally {
-			setLoading(false);
-		}
-	}, [showMessage]);
+  useEffect(() => {
+    if (!session) return;
+    let active = true;
+    let poll;
+    function finish(result) {
+      if (!active) return;
+      active = false;
+      clearTimeout(poll);
+      setSession(null);
+      setBusy(false);
+      setMessage(result);
+    }
+    async function check() {
+      try {
+        const {data} = await getLatestMeasurement(id);
+        if (!active) return;
+        if (data?.source === 'device' && data.id !== session.previous && Date.parse(data.timestamp) >= session.start) {
+          setReadings(list => [data,...list]);
+          finish({text:'New device reading received.'});
+          return;
+        }
+      } catch {
+        // A temporary connection failure should not end the capture window.
+      }
+      if (active) poll = setTimeout(check,2000);
+    }
+    poll = setTimeout(check,2000);
+    const timeout = setTimeout(() => finish({error:true,text:'No device reading received in 60 seconds. Check the monitor and refresh vitals before retrying.'}),60000);
+    return () => { active = false; clearTimeout(poll); clearTimeout(timeout); };
+  },[session,id,setBusy]);
 
-	const fetchLatestMeasurement = useCallback(async (patientId) => {
-		try {
-			const response = await getLatestMeasurement(patientId);
-			setLatestMeasurement(response.data);
-		} catch (error) {
-			setLatestMeasurement(null);
-		}
-	}, []);
+  async function changeStatus(status) {
+    setBusy(true);
+    setMessage(null);
+    try {
+      await updatePatient(id,{status});
+      updateStatus(status);
+      setMessage({text:status === 'checking' ? 'Health check started.' : 'Examination complete. The patient is marked as examined.'});
+    } catch {
+      setMessage({error:true,text:'Could not update the visit status. Try again.'});
+    } finally { setBusy(false); }
+  }
 
-	const fetchPatientsForMonitoring = useCallback(async () => {
-		try {
-			// Fetch patients in waiting or checking status
-			const response = await getPatients();
-			const monitoringPatients = response.data.filter((p) =>
-				["waiting", "checking", "examined"].includes(p.status),
-			);
-			setPatients(monitoringPatients);
+  async function startDevice() {
+    setMessage(null);
+    setBusy(true);
+    const start = Date.now();
+    try {
+      await createMeasurementSession(id,Number(process.env.REACT_APP_DEVICE_ID || 1));
+      updateStatus('checking');
+      setSession({start,previous:latest?.id});
+    } catch (err) {
+      setBusy(false);
+      setMessage({error:true,text:err.response?.status === 409 ? 'This monitor is in use. Wait for the current session to finish.' :
+        err.response?.status === 503 ? 'Device authentication is not configured. Use manual entry.' :
+        err.response?.status === 404 ?
+        'Monitor not found. Check the ESP32 registration in Devices or use manual entry.' :
+        'Could not start the monitor. Check the device connection and try again.'});
+    }
+  }
 
-			// Auto-select first checking patient, or first waiting if none checking
-			const checkingPatient = monitoringPatients.find(
-				(p) => p.status === "checking",
-			);
-			if (checkingPatient) {
-				loadPatientDetails(checkingPatient.id);
-			} else if (monitoringPatients.length > 0) {
-				loadPatientDetails(monitoringPatients[0].id);
-			}
-		} catch (error) {
-			showMessage("error", "Failed to fetch patients");
-		}
-	}, [loadPatientDetails, showMessage]);
+  async function save(event) {
+    event.preventDefault();
+    if (locked) return;
+    const fields = Object.fromEntries(Object.entries(values).filter(([,value]) => value.trim()).map(([key,value]) => [key,value.trim()]));
+    if (!Object.keys(fields).length) return;
+    setMessage(null);
+    setBusy(true);
+    try {
+      const {data} = await createMeasurement(id,{...fields,source:'manual'});
+      setReadings(list => [data,...list]);
+      setFailed(false);
+      setValues(blank);
+      setMessage({text:'Vitals saved for '+patient.name+' ('+patient.patient_id+').'});
+    } catch {
+      setMessage({error:true,text:'Could not save vitals. Check your entries and connection, then try again.'});
+    } finally { setBusy(false); }
+  }
 
-	useEffect(() => {
-		fetchPatientsForMonitoring();
-	}, [fetchPatientsForMonitoring]);
+  function useDeviceValues() {
+    const next = {...values};
+    for (const [key] of metrics) if (!next[key] && latest[key] != null) next[key] = String(latest[key]);
+    setValues(next);
+    setMessage(null);
+  }
 
-	useEffect(() => {
-		if (selectedPatient) {
-			fetchLatestMeasurement(selectedPatient.id);
-		}
-	}, [selectedPatient, fetchLatestMeasurement]);
-
-	const handlePatientSelect = (e) => {
-		const patientId = parseInt(e.target.value);
-		loadPatientDetails(patientId);
-	};
-
-	const handleMeasurementChange = (e) => {
-		const { name, value } = e.target;
-		setMeasurementData({ ...measurementData, [name]: value });
-	};
-
-	const handleSaveMeasurement = async (e) => {
-		e.preventDefault();
-		if (!selectedPatient) {
-			showMessage("error", "Please select a patient first");
-			return;
-		}
-
-		setLoading(true);
-		try {
-			// Merge manual entry with existing latestMeasurement data
-			// Only update fields that have actual values entered (not blank)
-			const dataToSend = {};
-
-			// Start with existing measurement data if available (from device)
-			if (latestMeasurement && latestMeasurement.source === "device") {
-				if (latestMeasurement.blood_pressure) {
-					dataToSend.blood_pressure =
-						latestMeasurement.blood_pressure;
-				}
-				if (latestMeasurement.temperature) {
-					dataToSend.temperature = latestMeasurement.temperature;
-				}
-				if (latestMeasurement.spo2) {
-					dataToSend.spo2 = latestMeasurement.spo2;
-				}
-				if (latestMeasurement.heart_rate) {
-					dataToSend.heart_rate = latestMeasurement.heart_rate;
-				}
-			}
-
-			// Override with manually entered values (only if not empty)
-			Object.keys(measurementData).forEach((key) => {
-				if (
-					measurementData[key] !== "" &&
-					measurementData[key] !== null
-				) {
-					dataToSend[key] = measurementData[key];
-				}
-			});
-
-			if (Object.keys(dataToSend).length === 0) {
-				showMessage("error", "Please enter at least one vital sign");
-				setLoading(false);
-				return;
-			}
-
-			// Source is always "manual" when saved from manual entry form
-			dataToSend.source = "manual";
-
-			await createMeasurement(selectedPatient.id, dataToSend);
-
-			showMessage("success", "Measurement saved successfully!");
-
-			// Reset form
-			setMeasurementData({
-				blood_pressure: "",
-				temperature: "",
-				spo2: "",
-				heart_rate: "",
-			});
-
-			// Refresh data
-			fetchLatestMeasurement(selectedPatient.id);
-			loadPatientDetails(selectedPatient.id);
-			fetchPatientsForMonitoring();
-		} catch (error) {
-			showMessage(
-				"error",
-				"Failed to save measurement: " +
-					(error.response?.data?.detail || error.message),
-			);
-		} finally {
-			setLoading(false);
-		}
-	};
-
-	const handleStartChecking = async () => {
-		if (!selectedPatient) return;
-
-		try {
-			await updatePatient(selectedPatient.id, { status: "checking" });
-			loadPatientDetails(selectedPatient.id);
-			fetchPatientsForMonitoring();
-			showMessage("success", "Patient status updated to checking");
-		} catch (error) {
-			showMessage("error", "Failed to update patient status");
-		}
-	};
-
-	const handleCompleteExamine = async () => {
-		if (!selectedPatient) return;
-
-		try {
-			await updatePatient(selectedPatient.id, { status: "examined" });
-			loadPatientDetails(selectedPatient.id);
-			fetchPatientsForMonitoring();
-			showMessage(
-				"success",
-				"Examination completed! Patient status updated to examined.",
-			);
-		} catch (error) {
-			showMessage("error", "Failed to complete examination");
-		}
-	};
-
-	const handleStartDeviceMeasurement = async () => {
-		if (!selectedPatient) {
-			showMessage("error", "Please select a patient first");
-			return;
-		}
-
-		setDeviceMeasuring(true);
-		try {
-			// Record the session start time BEFORE creating session
-			// This ensures we only accept measurements taken AFTER this time
-			const sessionStartTime = new Date();
-
-			// Create a measurement session (device_id = 1 for ESP32)
-			const sessionResponse = await createMeasurementSession(
-				selectedPatient.id,
-				1,
-			);
-			setSessionId(sessionResponse.data.id);
-
-			showMessage(
-				"success",
-				"IoT measurement started! Waiting for device to capture readings...",
-			);
-
-			// Poll for measurement completion every 2 seconds
-			// Only accept measurements that were taken AFTER session started
-			const pollInterval = setInterval(async () => {
-				try {
-					const latestResp = await getLatestMeasurement(
-						selectedPatient.id,
-					);
-					if (
-						latestResp.data &&
-						latestResp.data.source === "device"
-					) {
-						// Check if this measurement was taken AFTER session started
-						const measurementTime = new Date(
-							latestResp.data.timestamp,
-						);
-						if (measurementTime > sessionStartTime) {
-							clearInterval(pollInterval);
-							setDeviceMeasuring(false);
-							setSessionId(null);
-							fetchLatestMeasurement(selectedPatient.id);
-							loadPatientDetails(selectedPatient.id);
-							showMessage(
-								"success",
-								"Device measurement completed!",
-							);
-						}
-					}
-				} catch (err) {
-					// Continue polling
-				}
-			}, 2000);
-
-			// Timeout after 60 seconds
-			setTimeout(() => {
-				clearInterval(pollInterval);
-				if (deviceMeasuring) {
-					setDeviceMeasuring(false);
-					setSessionId(null);
-					showMessage(
-						"warning",
-						"Device measurement timeout. Please check device connection.",
-					);
-				}
-			}, 60000);
-		} catch (error) {
-			setDeviceMeasuring(false);
-			showMessage(
-				"error",
-				"Failed to start device measurement: " +
-					(error.response?.data?.error || error.message),
-			);
-		}
-	};
-
-	return (
-		<div className="health-monitoring-station">
-			<h2 className="mb-4">Health Monitoring Station</h2>
-
-			{/* Alert Message */}
-			{message.text && (
-				<div
-					className={`alert alert-${
-						message.type === "success" ? "success" : "danger"
-					} alert-dismissible fade show`}
-					role="alert"
-				>
-					{message.text}
-					<button
-						type="button"
-						className="btn-close"
-						onClick={() => setMessage({ type: "", text: "" })}
-					></button>
-				</div>
-			)}
-
-			<div className="row">
-				{/* Patient Selection & Info */}
-				<div className="col-md-6">
-					<div className="card mb-3">
-						<div className="card-header bg-info text-white">
-							<h5 className="mb-0">Patient Selection</h5>
-						</div>
-						<div className="card-body">
-							<div className="mb-3">
-								<label className="form-label">
-									Select Patient:
-								</label>
-								<select
-									className="form-select"
-									onChange={handlePatientSelect}
-									value={selectedPatient?.id || ""}
-								>
-									<option value="">
-										-- Select a patient --
-									</option>
-									{patients.map((patient) => (
-										<option
-											key={patient.id}
-											value={patient.id}
-										>
-											#{patient.id} - {patient.name} (
-											{patient.age}, {patient.gender}) -{" "}
-											{patient.status}
-										</option>
-									))}
-								</select>
-							</div>
-
-							{selectedPatient && (
-								<div>
-									<hr />
-									<h6>Patient Information</h6>
-									<table className="table table-sm">
-										<tbody>
-											<tr>
-												<th>Name:</th>
-												<td>{selectedPatient.name}</td>
-											</tr>
-											<tr>
-												<th>Age:</th>
-												<td>{selectedPatient.age}</td>
-											</tr>
-											<tr>
-												<th>Gender:</th>
-												<td>
-													{selectedPatient.gender}
-												</td>
-											</tr>
-											<tr>
-												<th>Phone:</th>
-												<td>
-													{selectedPatient.phone ||
-														"N/A"}
-												</td>
-											</tr>
-											<tr>
-												<th>Status:</th>
-												<td>
-													<span
-														className={`badge ${
-															selectedPatient.status ===
-															"waiting"
-																? "bg-warning"
-																: selectedPatient.status ===
-																	  "checking"
-																	? "bg-info"
-																	: "bg-primary"
-														}`}
-													>
-														{selectedPatient.status}
-													</span>
-												</td>
-											</tr>
-											<tr>
-												<th>Reason:</th>
-												<td>
-													{selectedPatient.reason ||
-														"N/A"}
-												</td>
-											</tr>
-										</tbody>
-									</table>
-
-									{selectedPatient.status === "waiting" && (
-										<button
-											className="btn btn-info w-100"
-											onClick={handleStartChecking}
-										>
-											Start Health Check
-										</button>
-									)}
-								</div>
-							)}
-						</div>
-					</div>
-
-					{/* Latest Measurement Display */}
-					<div className="card">
-						<div className="card-header bg-secondary text-white">
-							<h5 className="mb-0">Latest Measurement</h5>
-						</div>
-						<div className="card-body">
-							{latestMeasurement ? (
-								<div>
-									<table className="table table-sm">
-										<tbody>
-											<tr>
-												<th>Blood Pressure:</th>
-												<td>
-													{latestMeasurement.blood_pressure ||
-														"N/A"}
-												</td>
-											</tr>
-											<tr>
-												<th>Temperature (°C):</th>
-												<td>
-													{latestMeasurement.temperature ||
-														"N/A"}
-												</td>
-											</tr>
-											<tr>
-												<th>SpO₂ (%):</th>
-												<td>
-													{latestMeasurement.spo2 ||
-														"N/A"}
-												</td>
-											</tr>
-											<tr>
-												<th>Heart Rate (bpm):</th>
-												<td>
-													{latestMeasurement.heart_rate ||
-														"N/A"}
-												</td>
-											</tr>
-											<tr>
-												<th>Source:</th>
-												<td>
-													<span
-														className={`badge ${
-															latestMeasurement.source ===
-															"device"
-																? "bg-success"
-																: "bg-secondary"
-														}`}
-													>
-														{
-															latestMeasurement.source
-														}
-													</span>
-												</td>
-											</tr>
-											<tr>
-												<th>Timestamp:</th>
-												<td>
-													{new Date(
-														latestMeasurement.timestamp,
-													).toLocaleString()}
-												</td>
-											</tr>
-										</tbody>
-									</table>
-									{/* Complete Examine Button - visible when measurement exists and patient is in checking status */}
-									{selectedPatient?.status === "checking" && (
-										<button
-											className="btn btn-primary w-100 mt-3"
-											onClick={handleCompleteExamine}
-											disabled={loading}
-										>
-											<i className="bi bi-check-circle"></i>{" "}
-											{loading
-												? "Processing..."
-												: "Complete Examine"}
-										</button>
-									)}
-								</div>
-							) : (
-								<p className="text-muted text-center">
-									No measurements recorded yet
-								</p>
-							)}
-						</div>
-					</div>
-				</div>
-
-				{/* Measurement Entry Form */}
-				<div className="col-md-6">
-					<div className="card">
-						<div className="card-header bg-success text-white">
-							<h5 className="mb-0">
-								Record Vitals (Manual Entry)
-							</h5>
-						</div>
-						<div className="card-body">
-							{!selectedPatient ? (
-								<p className="text-muted text-center">
-									Please select a patient first
-								</p>
-							) : (
-								<form onSubmit={handleSaveMeasurement}>
-									<div className="mb-3">
-										<label className="form-label">
-											Blood Pressure (e.g., 120/80)
-										</label>
-										<input
-											type="text"
-											className="form-control"
-											name="blood_pressure"
-											value={
-												measurementData.blood_pressure
-											}
-											onChange={handleMeasurementChange}
-											placeholder="120/80"
-										/>
-									</div>
-
-									<div className="mb-3">
-										<label className="form-label">
-											Temperature (°C)
-										</label>
-										<input
-											type="number"
-											step="0.1"
-											className="form-control"
-											name="temperature"
-											value={measurementData.temperature}
-											onChange={handleMeasurementChange}
-											placeholder="36.4"
-										/>
-									</div>
-
-									<div className="mb-3">
-										<label className="form-label">
-											SpO₂ (%)
-										</label>
-										<input
-											type="number"
-											step="0.1"
-											className="form-control"
-											name="spo2"
-											value={measurementData.spo2}
-											onChange={handleMeasurementChange}
-											placeholder="98"
-											min="0"
-											max="100"
-										/>
-									</div>
-
-									<div className="mb-3">
-										<label className="form-label">
-											Heart Rate (bpm)
-										</label>
-										<input
-											type="number"
-											step="0.1"
-											className="form-control"
-											name="heart_rate"
-											value={measurementData.heart_rate}
-											onChange={handleMeasurementChange}
-											placeholder="72"
-										/>
-									</div>
-
-									<button
-										type="submit"
-										className="btn btn-success w-100"
-										disabled={loading}
-									>
-										{loading
-											? "Saving..."
-											: "Save Measurement"}
-									</button>
-								</form>
-							)}
-						</div>
-					</div>
-
-					{/* IoT Device Integration */}
-					<div className="card mt-3">
-						<div className="card-header bg-info text-white">
-							<h5 className="mb-0">IoT Device Integration</h5>
-						</div>
-						<div className="card-body text-center">
-							<p className="mb-3">
-								<strong>ESP32 Health Monitor:</strong>{" "}
-								Automatically capture vital signs from connected
-								IoT device.
-							</p>
-							<button
-								className="btn btn-info text-white"
-								onClick={handleStartDeviceMeasurement}
-								disabled={
-									!selectedPatient ||
-									deviceMeasuring ||
-									loading
-								}
-							>
-								<i className="bi bi-device-hdd"></i>{" "}
-								{deviceMeasuring
-									? "Device Measuring..."
-									: "Start Device Measurement"}
-							</button>
-							<p className="text-muted mt-2 small">
-								{deviceMeasuring && (
-									<span className="text-success">
-										⏳ Waiting for device to complete
-										measurement...
-									</span>
-								)}
-								{!deviceMeasuring && (
-									<span>
-										Ensure ESP32 is connected and WiFi is
-										online
-									</span>
-								)}
-							</p>
-						</div>
-					</div>
-				</div>
-			</div>
-		</div>
-	);
-};
-
-export default HealthMonitoringStation;
+  return <>
+    <section className="station-box readings">
+      <div className="station-line">
+        <div><h2>Latest vitals</h2><p>{loading ? 'Loading readings…' : failed ? 'Unable to refresh readings. Displayed values may be outdated.' :
+          latest ? stamp(latest.timestamp)+' · '+(latest.source === 'device' ? 'Device' : 'Manual entry') : 'No measurements recorded yet'}</p></div>
+        <div className="station-buttons">
+          <button className="icon-btn" aria-label="Refresh vitals" title="Refresh vitals" disabled={locked} onClick={() => setRefresh(n => n+1)}><RefreshCw/></button>
+          {patient.status === 'waiting' && <button className="action primary" disabled={locked} onClick={() => changeStatus('checking')}><Play/>Start health check</button>}
+          {patient.status === 'checking' && latest && <button className="action primary" disabled={locked || dirty || failed}
+            onClick={() => changeStatus('examined')}><CheckCheck/>Complete examination</button>}
+        </div>
+      </div>
+      <div className="vital-grid">
+        {metrics.map(([key,label,unit,Icon]) => <div key={key}>
+          <span><Icon/>{label}</span><strong>{latest?.[key] ?? '—'}</strong> <small>{unit}</small>
+        </div>)}
+      </div>
+      {readings.length>1 && <details>
+        <summary><History size={16}/> Previous readings ({readings.length-1})</summary>
+        <div className="station-scroll"><table><thead><tr><th>Recorded</th>{metrics.map(([key,label,unit]) => <th key={key}>{label} ({unit})</th>)}<th>Source</th></tr></thead>
+          <tbody>{readings.slice(1).map(row => <tr key={row.id}><td>{stamp(row.timestamp)}</td>{metrics.map(([key]) => <td key={key}>{row[key] ?? '—'}</td>)}<td>{row.source}</td></tr>)}</tbody>
+        </table></div>
+      </details>}
+    </section>
+    <Notice message={message} dismiss={() => setMessage(null)}/>
+    <section className="station-box entry-panel">
+      <div className="station-line">
+        <h2>Record vitals</h2>
+        <div className="mode" role="group" aria-label="Measurement method">
+          <button aria-pressed={!device} disabled={busy} onClick={() => setDevice(false)}><PenLine/>Manual</button>
+          <button aria-pressed={device} disabled={busy} onClick={() => setDevice(true)}><Radio/>Device</button>
+        </div>
+      </div>
+      {device ? <div className="device-panel">
+        <span className="station-glyph"><Radio/></span>
+        <h3>ESP32 health monitor</h3>
+        {session ? <>
+          <p role="status">Waiting up to 60 seconds for a new device reading for {patient.name}.</p>
+          <button className="action secondary" onClick={() => {
+            setSession(null); setBusy(false); setMessage({text:'Stopped waiting. The device may still send a reading. Refresh vitals to check.'});
+          }}>Stop waiting</button>
+        </> : <>
+          <p>{dirty ? 'Save or clear your manual readings before starting the device.' : 'Check that the monitor is connected to Wi-Fi and ready for this patient.'}</p>
+          <button className="action primary" disabled={locked || dirty} onClick={startDevice}><Radio/>Start device measurement</button>
+        </>}
+      </div> : <form onSubmit={save}>
+        <p>Enter at least one reading. Blank fields will stay empty.</p>
+        <fieldset disabled={locked}>
+          {metrics.map(([key,label,unit,,example]) => <label key={key}>{label}
+            <span className="control">
+              <input name={key} value={values[key]} placeholder={example} autoComplete="off"
+                type={key === 'blood_pressure' ? 'text' : 'number'}
+                {...(key === 'blood_pressure' ? {pattern:'[0-9]+/[0-9]+',maxLength:20,title:'Use two numbers separated by a slash, such as 120/80'} : {step:'0.1',inputMode:'decimal'})}
+                {...(key === 'spo2' ? {min:0,max:100} : {})}
+                onChange={e => {setValues({...values,[key]:e.target.value});setMessage(null);}}/>
+              <small>{unit}</small>
+            </span>
+          </label>)}
+        </fieldset>
+        {latest?.source==='device' && !failed && <button type="button" className="fill-device" disabled={locked} onClick={useDeviceValues}>Fill blank fields from the latest device reading</button>}
+        <div className="station-buttons">
+          <button type="button" className="action secondary" disabled={busy || !dirty} onClick={() => setValues(blank)}>Clear</button>
+          <button className="action primary" disabled={!dirty || locked}><Save/>Save measurement</button>
+        </div>
+      </form>}
+    </section>
+  </>;
+}

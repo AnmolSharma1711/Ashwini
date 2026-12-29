@@ -1,5 +1,7 @@
 # Project Ashwini
 
+Use the [Windows setup and login guide](LOCAL.md) for development and the [deployment checklist](DEPLOYMENT.md) before pushing to a connected branch.
+
 **A Comprehensive IoT-Ready Healthcare Management Platform for Clinics and Hospitals**
 
 Project Ashwini is an enterprise-grade, full-stack healthcare management system with multi-platform support, role-based access control, patient portal, mobile applications, and IoT device integration capabilities. The platform streamlines patient flow, vitals monitoring, prescription management, medical report analysis, and patient engagement.
@@ -159,7 +161,7 @@ Project Ashwini is a complete healthcare ecosystem supporting multiple user type
 ## 🛠️ Tech Stack
 
 ### Backend
-- **Framework**: Django 4.2+ with Django REST Framework
+- **Framework**: Django 5.2 LTS with Django REST Framework
 - **Authentication**: djangorestframework-simplejwt (JWT tokens)
 - **Database**: SQLite (development) / PostgreSQL (production)
 - **API**: RESTful JSON APIs with CORS support
@@ -626,10 +628,10 @@ See [RBAC.md](RBAC.md) for complete RBAC implementation details.
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | POST | `/api/auth/login/` | Staff login (returns JWT token + role) |
-| POST | `/api/auth/register/` | Staff registration |
+| POST | `/api/auth/register/` | Staff registration by administrators |
 | GET | `/api/auth/role/` | Get current user's role |
 | POST | `/api/patient-portal/auth/login/` | Patient login |
-| POST | `/api/patient-portal/auth/register/` | Patient registration |
+| POST | `/api/patient-portal/register/` | Patient registration |
 
 ### Patient Management
 
@@ -728,136 +730,15 @@ Project Ashwini is designed with IoT integration in mind. The system includes:
 
 ### ESP32 Integration
 
-Sample ESP32 code is provided in `IoT-Integration/iot_integration_with_api/`
+See [monitor provisioning](DEPLOYMENT.md#monitor-provisioning) for the required firmware, device token and certificate. Monitoring supports manual entry without a device.
 
-**Setup Steps**:
-1. Install Arduino IDE with ESP32 support
-2. Configure WiFi credentials in `keys.h`
-3. Set API URL in `keys.h`
-4. Upload code to ESP32
-5. Register device in Django admin
+## Deployment
 
-### Integration Points
+Follow [DEPLOYMENT.md](DEPLOYMENT.md) for the current Render, Vercel, Android and data migration checklist. Configure connected hosts before pushing to an auto-deploying branch.
 
-**Backend**:
-- `backend/devices/views.py` - Device API endpoints
-- `backend/devices/models.py` - Device and MeasurementSession models
+## CI/CD & DevOps
 
-**Frontend**:
-- `frontend-main/src/components/HealthMonitoringStation.js` - IoT device UI placeholders
-
-See [IOT_INTEGRATION.md](Documentation/IOT_INTEGRATION.md) and [ESP32_SETUP_GUIDE.md](Documentation/ESP32_SETUP_GUIDE.md) for detailed integration instructions.
-
----
-
-## 🚀 Deployment
-
-### Production Deployment
-
-The system is designed for easy cloud deployment:
-
-#### Backend (Render.com)
-```bash
-# Connect GitHub repository to Render
-# Use render.yaml for automatic configuration
-# Set environment variables in Render dashboard
-```
-
-#### Frontend (Vercel)
-```bash
-# Frontend-main
-cd frontend-main
-vercel --prod
-
-# Frontend-unified
-cd frontend-unified
-vercel --prod
-
-# Frontend-patient
-cd frontend-patient
-vercel --prod
-```
-
-#### Mobile App (Google Play Store)
-
-GitHub Actions workflow automatically builds APK on push to main branch.
-
-```bash
-# Manual build
-cd frontend-patient-mobile
-npm run build
-npx cap sync android
-# Open in Android Studio and build release APK
-```
-
-See [DEPLOYMENT_GUIDE.md](Documentation/DEPLOYMENT_GUIDE.md) and [DEPLOYMENT_CHECKLIST.md](Documentation/DEPLOYMENT_CHECKLIST.md) for complete deployment instructions.
-
----
-
-## � CI/CD & DevOps
-
-### Current CI/CD Implementation
-
-Project Ashwini has implemented automated CI/CD pipelines for continuous integration and deployment:
-
-#### 1. GitHub Actions - Android Build Pipeline
-- **Location**: `.github/workflows/android-build.yml`
-- **Purpose**: Automated Android APK builds for patient mobile app
-- **Triggers**: Push to main/develop, pull requests, manual dispatch
-- **Features**:
-  - Automated dependency installation
-  - React app build and Capacitor sync
-  - Android debug APK generation
-  - Artifact upload (30-day retention)
-  - Automatic PR comments with download links
-
-**Accessing APK:**
-1. Go to GitHub Actions tab
-2. Select latest "Build Android APK" workflow
-3. Download from Artifacts section
-
-#### 2. Render.com - Backend Auto-Deploy
-- **Configuration**: `render.yaml` (Infrastructure as Code)
-- **Deployment**: Automatic on push to connected branch
-- **Features**:
-  - Python 3.11 runtime
-  - PostgreSQL database
-  - Automatic migrations via `build.sh`
-  - Health check monitoring
-  - Zero-downtime deployments
-
-#### 3. Vercel - Frontend Auto-Deploy
-- **Components**: All 3 React frontends (Reception, Doctor, Patient portals)
-- **Deployment**: Automatic on git push
-- **Features**:
-  - Preview deployments for pull requests
-  - CDN distribution and edge caching
-  - Automatic environment variable management
-  - Instant cache invalidation
-
-**Live Deployments:**
-- Reception Portal: https://ashwini-frontend-main.vercel.app
-- Doctor's Portal: https://ashwini-unified-view.vercel.app
-- Patient Portal: https://ashwini-patient.vercel.app
-
-### CI/CD Maturity: ~30%
-
-**✅ Implemented:**
-- Continuous Deployment for all components
-- Automated build pipelines
-- Preview environments for testing
-- Infrastructure as Code (IaC)
-
-**🔄 Future Enhancements:**
-- Automated testing (unit, integration, E2E)
-- Code quality checks (linting, formatting)
-- Security scanning (dependencies, vulnerabilities)
-- Staging environment setup
-- Release automation and versioning
-
-See [CI_CD.md](Documentation/CI_CD.md) for detailed CI/CD documentation, workflow configurations, and future enhancement plans.
-
----
+[Continuous integration](.github/workflows/verify.yml) tests PostgreSQL migrations, Django and all four web builds. The [Android workflow](.github/workflows/android-build.yml) builds a debug APK. Store distribution requires a separate signing process.
 
 ## �📚 Documentation
 

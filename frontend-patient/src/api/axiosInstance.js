@@ -24,6 +24,24 @@ axiosInstance.interceptors.request.use(
   }
 );
 
+// Concurrent requests share one refresh because the server rotates refresh tokens.
+let refreshing;
+function renewAccess(previous, refresh) {
+  const current = localStorage.getItem('accessToken');
+  if (current && previous !== 'Bearer ' + current) return Promise.resolve(current);
+  if (!refreshing) {
+    refreshing = axios.post(API_BASE_URL + '/api/auth/token/refresh/', {refresh})
+      .then(({data}) => {
+        if (localStorage.getItem('refreshToken') !== refresh) throw new Error('Session changed');
+        localStorage.setItem('accessToken', data.access);
+        if (data.refresh) localStorage.setItem('refreshToken', data.refresh);
+        return data.access;
+      })
+      .finally(() => { refreshing = null; });
+  }
+  return refreshing;
+}
+
 // Response interceptor to handle token refresh
 axiosInstance.interceptors.response.use(
   (response) => response,
@@ -37,14 +55,8 @@ axiosInstance.interceptors.response.use(
       const refreshToken = localStorage.getItem('refreshToken');
       if (refreshToken) {
         try {
-          const response = await axios.post(`${API_BASE_URL}/api/auth/token/refresh/`, {
-            refresh: refreshToken,
-          });
-
-          const newAccessToken = response.data.access;
-          localStorage.setItem('accessToken', newAccessToken);
-
-          originalRequest.headers.Authorization = `Bearer ${newAccessToken}`;
+          const access = await renewAccess(originalRequest.headers.Authorization, refreshToken);
+          originalRequest.headers.Authorization = `Bearer ${access}`;
           return axiosInstance(originalRequest);
         } catch (refreshError) {
           // Refresh failed - clear tokens and redirect to login

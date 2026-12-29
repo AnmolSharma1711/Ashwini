@@ -1,3 +1,4 @@
+from .permissions import IsAdminUser
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -110,7 +111,7 @@ def login_view(request):
 
 
 @api_view(['POST'])
-@permission_classes([AllowAny])
+@permission_classes([IsAdminUser])
 @ratelimit(key='ip', rate='3/h', method='POST', block=True)
 @never_cache
 def register_view(request):

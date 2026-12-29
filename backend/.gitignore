@@ -46,3 +46,5 @@ staticfiles/
 # OS
 .DS_Store
 Thumbs.db
+
+!ashwini_backend/local_settings.py
