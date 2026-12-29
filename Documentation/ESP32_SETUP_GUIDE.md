@@ -10,11 +10,12 @@ Disconnect power before wiring. The sketch uses the 3.3 V I²C bus at 100 kHz wi
 
 | Component | Address | Role |
 | --- | --- | --- |
+| MAX30100 breakout | 0x57 | Red and infrared samples, part ID 0x11 |
 | MAX30102 or MAX30105 breakout | 0x57 | Red and infrared samples, part ID 0x15 |
 | MLX90614 | 0x5A | Optional surface temperature |
 | SSD1306 128 × 64 OLED | 0x3C or 0x3D | Optional status display |
 
-The MAX30100 uses a different register map and is not compatible with this driver. A device responding at 0x57 alone is insufficient to identify the sensor.
+The firmware reads register 0xFF and selects a separate FIFO driver for [MAX30100](https://www.analog.com/media/en/technical-documentation/data-sheets/MAX30100.pdf) versus MAX30102/MAX30105. The serial log shows the observed ID. Other IDs are rejected. Both paths supply 25 paired samples per second to the estimator. No hardware-specific calibration has been performed.
 
 ## Provisioning
 

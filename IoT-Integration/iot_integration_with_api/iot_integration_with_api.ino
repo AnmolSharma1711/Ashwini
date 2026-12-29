@@ -9,7 +9,7 @@
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <Adafruit_MLX90614.h>
-#include <MAX30105.h>
+#include "OpticalSensor.h"
 #include <time.h>
 #include "keys.h"
 #include "secrets.h"
@@ -23,7 +23,7 @@ const String base = String(secret_serverUrl) + "/api/devices/" + secret_deviceId
 const char *setupAP = "Ashwini-ESP32-Setup";
 Adafruit_SSD1306 oled(128, 64, &Wire, -1, 100000, 100000);
 Adafruit_MLX90614 thermometer;
-MAX30105 pulse;
+OpticalSensor pulse;
 bool screenReady = false;
 uint32_t infrared[100], red[100];
 uint32_t nextPoll = 0, reconnectAt = 0, holdScreenUntil = 0;
@@ -59,7 +59,7 @@ void setup() {
   Wire.setClock(100000);
   const uint8_t address = responds(0x3C) ? 0x3C : 0x3D;
   screenReady = responds(address) && oled.begin(SSD1306_SWITCHCAPVCC, address, false, false);
-  Serial.printf("I2C OLED=%d MAX3010x=%d MLX90614=%d\n", screenReady, responds(0x57), responds(0x5A));
+  Serial.printf("I2C OLED=%d OpticalID=0x%02X MLX90614=%d\n", screenReady, pulse.identify(), responds(0x5A));
   show("Connecting Wi-Fi");
   WiFi.mode(WIFI_STA);
   WiFiManager manager;
@@ -115,27 +115,23 @@ float surfaceTemperature() {
 // SparkFun MAX3010x Example8 / Maxim algorithm uses 100 samples at 25 Hz.
 // Require two consecutive, agreeing windows. Never submit zero or synthetic data.
 const char *capture(uint32_t budgetMs, int32_t &bpm, int32_t &oxygen) {
-  if (!responds(0x57) || !pulse.begin(Wire, I2C_SPEED_STANDARD)) return "sensor_missing";
-  pulse.setup(60, 4, 2, 100, 411, 4096);
   show("Cover red sensor\nKeep finger still\nAim IR at skin");
-  delay(250);
-  pulse.clearFIFO();
-  while (pulse.available()) pulse.nextSample();
+  if (!pulse.begin()) return "sensor_missing";
   uint32_t started = millis(), lastSample = started, windowStart = started;
   int n = 0;
   int32_t previousBpm = 0, previousOxygen = 0;
   bool contact = false;
   while (millis() - started < budgetMs) {
-    pulse.check();
-    if (!pulse.available()) {
+    uint32_t ir, r;
+    const auto result = pulse.next(ir, r);
+    if (result == OpticalSensor::Result::IO_ERROR) return "sensor_error";
+    if (result == OpticalSensor::Result::WAITING) {
       if (millis() - lastSample > 1200) return "sensor_error";
       delay(4);
       continue;
     }
     uint32_t now = millis();
-    const uint32_t ir = pulse.getFIFOIR(), r = pulse.getFIFORed();
-    pulse.nextSample();
-    if (now - lastSample > 160 || ir < 50000 || r < 1000 || ir >= 262140 || r >= 262140) {
+    if (now - lastSample > 160 || result == OpticalSensor::Result::BAD_SIGNAL) {
       n = previousBpm = 0;
       lastSample = now;
       continue;
@@ -177,7 +173,7 @@ void measure(JsonDocument &command) {
   int32_t bpm = 0, oxygen = 0;
   const uint32_t budget = remaining > 14000 ? min(remaining - 12000U, 35000U) : 0;
   const char *error = budget ? capture(budget, bpm, oxygen) : "unstable";
-  if (responds(0x57)) pulse.shutDown();
+  pulse.stop();
   if (error) {
     payload["failure"] = error;
   } else {
@@ -237,7 +233,8 @@ void loop() {
       command["session_id"].as<uint32_t>()) {
     measure(command);
   } else if (int32_t(millis() - holdScreenUntil) >= 0) {
-    show(!responds(0x57) ? "Check MAX3010x" :
+    const uint8_t part = pulse.identify();
+    show(part != 0x11 && part != 0x15 ? "Check MAX3010x" :
          (responds(0x5A) ? "Connected\nReady for capture" : "Connected\nNo temperature sensor"));
   }
 }
