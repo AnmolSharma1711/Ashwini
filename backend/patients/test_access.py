@@ -46,6 +46,23 @@ class AccessTests(APITestCase):
         self.assertEqual(self.client.post(self.url + "measurements/", {}).status_code, 403)
         self.assertEqual(self.client.delete(self.url).status_code, 403)
 
+    def test_patient_can_use_username_or_hospital_id(self):
+        password = "test-only-password"
+        user = CustomUser.objects.create_user("pat", role="PATIENT", password=password)
+        self.patient.user = user
+        self.patient.save()
+        for login in ("pat", self.patient.patient_id.lower()):
+            response = self.client.post("/api/auth/login/", {
+                "username": login, "password": password,
+            }, format="json")
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.data["user"]["id"], user.pk)
+            self.assertEqual(response.data["patient_id"], self.patient.patient_id)
+        response = self.client.post("/api/auth/login/", {
+            "username": "pat", "password": "incorrect",
+        }, format="json")
+        self.assertEqual(response.status_code, 401)
+
     def test_registration_never_claims_an_existing_record(self):
         data = dict(first_name="Example", last_name="Person", phone=self.patient.phone,
                     age=34, gender="Other", email="sample@example.org", username="newuser",

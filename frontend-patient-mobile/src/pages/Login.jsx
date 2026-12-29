@@ -18,8 +18,8 @@ export default function Login() {
     setBusy(true);
     setError('');
     try {
-      const id = data.get('username').trim().toUpperCase();
-      if (!/^PAT\d{4,}$/.test(id)) return setError('Enter a patient ID such as PAT0001.');
+      const id = data.get('username').trim();
+      if (!id) return setError('Enter your patient ID or username.');
       const result = await login(id, data.get('password'));
       if (!result.success) return setError(result.error);
       navigate('/dashboard', { replace: true });
@@ -38,8 +38,8 @@ export default function Login() {
         <h1>Welcome back</h1>
         <p>Sign in to view your health records.</p>
         {error && <div role="alert" className="notice error">{error}</div>}
-        <label htmlFor="username">Patient ID</label>
-        <div className="control"><UserRound/><input id="username" name="username" autoCapitalize="characters" spellCheck={false} enterKeyHint="next" placeholder="e.g. PAT0001" autoComplete="username" required/></div>
+        <label htmlFor="username">Patient ID or username</label>
+        <div className="control"><UserRound/><input id="username" name="username" autoCapitalize="none" spellCheck={false} enterKeyHint="next" placeholder="Patient ID or username" autoComplete="username" required/></div>
         <label htmlFor="password">Password</label>
         <div className="control"><LockKeyhole/><input id="password" name="password" enterKeyHint="go" placeholder="Enter your password" type={visible ? 'text' : 'password'} autoComplete="current-password" required/>
           <button type="button" className="icon-btn" aria-label={visible ? 'Hide password' : 'Show password'} onClick={() => setVisible(!visible)}>{visible ? <EyeOff/> : <Eye/>}</button>

@@ -1,3 +1,5 @@
+import re
+
 from .permissions import IsAdminUser
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -33,7 +35,7 @@ def login_view(request):
         "password": "string"
     }
     
-    For patients: Use patient_id (e.g., "PAT0001") as username
+    For patients: Use a username or patient_id (e.g., "PAT0001")
     For staff: Use regular username
     
     Response:
@@ -53,30 +55,21 @@ def login_view(request):
     username = request.data.get('username')
     password = request.data.get('password')
     
-    if not username or not password:
+    if not isinstance(username, str) or not username or not isinstance(password, str) or not password:
         return Response(
             {'error': 'Please provide both username and password'},
             status=status.HTTP_400_BAD_REQUEST
         )
     
-    user = None
-    if username.upper().startswith('PAT'):
+    # Only hospital IDs use the profile lookup. Names like "pat" and
+    # "patrick" are case-sensitive usernames, just like other accounts.
+    if re.fullmatch(r'PAT[0-9]+', username, re.IGNORECASE):
         from .models import Patient
-        try:
-            patient = Patient.objects.filter(patient_id=username.upper()).first()
-            if patient and patient.user:
-                user = authenticate(username=patient.user.username, password=password)
-        except Exception as e:
-            print(f"Error finding patient by patient_id: {str(e)}")
-        if user is None:
-            return Response(
-                {'error': 'Invalid Patient ID or password.'},
-                status=status.HTTP_401_UNAUTHORIZED
-            )
-    else:
-        # Try normal username authentication for staff/main/unified portals
-        user = authenticate(username=username, password=password)
-    
+        username = Patient.objects.filter(
+            patient_id=username.upper(), user__role='PATIENT',
+        ).values_list('user__username', flat=True).first()
+
+    user = authenticate(username=username, password=password) if username else None
     if user is None:
         return Response(
             {'error': 'Invalid credentials'},
