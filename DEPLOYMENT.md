@@ -43,9 +43,9 @@ The Android action reads VITE_API_BASE_URL from a GitHub Actions repository vari
 
 ## Monitor provisioning
 
-Manual entry works without a device. For an ESP32, register an active device in Django admin. Set REACT_APP_DEVICE_ID on reception to its numeric database key (defaults to 1). Set DEVICE_TOKENS on the backend to a JSON object mapping each hardware device ID to its own random ASCII secret of at least 32 characters. Use a separate token for each monitor.
+Manual entry works without a monitor. Apply the devices migration, then register an active monitor under Django admin → Devices. The device ID must match `keys.h`. Supply a unique, randomly generated URL-safe token of at least 32 characters in **New token** and in the ignored `secrets.h`. Django stores only a digest. Existing `DEVICE_TOKENS` environment entries take precedence. Never put credentials in a frontend variable. Set reception's `REACT_APP_DEVICE_ID` to the numeric database key (default 1).
 
-In IoT-Integration/iot_integration_with_api, check the HTTPS server URL and device ID in keys.h. Copy secrets.h.example to the ignored secrets.h and install the matching token and trusted root CA certificate. Flash the updated firmware before testing. A reading must match an active session and patient within 60 seconds. Previous firmware cannot submit authenticated readings.
+See the [ESP32 setup guide](Documentation/ESP32_SETUP_GUIDE.md) for the board, wiring, private build files and test steps. Only deploy the new firmware. Older sketches generated artificial pulse and saturation values. Device estimates are for prototype testing, and never set the automated triage level.
 
 ## Release checks
 

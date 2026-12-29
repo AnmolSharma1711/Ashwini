@@ -1,7 +1,18 @@
 import React, {useEffect, useState} from 'react';
 import {Activity, CheckCheck, HeartPulse, Thermometer, Droplets, Radio, PenLine, Save, Play, RefreshCw, History} from 'lucide-react';
-import {createMeasurement, createMeasurementSession, getAllMeasurements, getLatestMeasurement, updatePatient} from '../api';
+import {createMeasurement, createMeasurementSession, getAllMeasurements, getMonitorStatus, getCapture, cancelCapture, updatePatient} from '../api';
 import {Notice, stamp} from './StationFeedback';
+
+const monitorId = Number(process.env.REACT_APP_DEVICE_ID || 1);
+const problems = {
+  no_contact:'No finger detected. Cover the sensor and try again.',
+  unstable:'The optical signal was unstable. Keep the finger still and retry.',
+  sensor_missing:'Pulse sensor not detected. Check the MAX3010x connection.',
+  sensor_error:'The monitor could not read its sensor. Check the wiring and retry.',
+  expired:'No reading received in 60 seconds. Check the monitor and try again.',
+  visit_changed:'The visit changed. Select the patient again.',
+  cancelled:'Capture cancelled.'
+};
 
 const metrics = [
   ['blood_pressure','Blood pressure','mmHg',Activity,'120/80'],
@@ -20,6 +31,8 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
   const [refresh,setRefresh] = useState(0);
   const [session,setSession] = useState(null);
   const [device,setDevice] = useState(false);
+  const [monitor,setMonitor] = useState(null);
+  const [sampling,setSampling] = useState(false);
   const latest = readings[0];
   const dirty = Object.values(values).some(value => value.trim());
   const locked = busy || loading;
@@ -37,6 +50,25 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
   },[id,refresh]);
 
   useEffect(() => {
+    if (!device || session) return;
+    let active = true;
+    let timer;
+    async function checkMonitor() {
+      try {
+        const {data} = await getMonitorStatus(monitorId);
+        if (active) setMonitor(data);
+      } catch (err) {
+        if (active) setMonitor({error:err.response?.status === 404 ?
+          'Monitor not registered or inactive. Check Devices in admin.' :
+          'Cannot check the monitor connection.'});
+      }
+      if (active) timer = setTimeout(checkMonitor,10000);
+    }
+    checkMonitor();
+    return () => { active=false; clearTimeout(timer); };
+  },[device,session]);
+
+  useEffect(() => {
     if (!session) return;
     let active = true;
     let poll;
@@ -50,22 +82,45 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
     }
     async function check() {
       try {
-        const {data} = await getLatestMeasurement(id);
+        const {data} = await getCapture(session.id);
         if (!active) return;
-        if (data?.source === 'device' && data.id !== session.previous && Date.parse(data.timestamp) >= session.start) {
-          setReadings(list => [data,...list]);
+        if (data.patient !== id || data.id !== session.id) {
+          finish({error:true,text:'The selected visit changed. Refresh vitals.'});
+          return;
+        }
+        if (data.status === 'completed' && data.measurement?.source === 'device') {
+          setReadings(list => [data.measurement,...list.filter(m=>m.id!==data.measurement.id)]);
+          setFailed(false);
           finish({text:'New device reading received.'});
           return;
         }
+        if (data.status === 'failed') {
+          finish({error:data.failure!=='cancelled',text:problems[data.failure] || 'Capture failed. Try again.'});
+          return;
+        }
+        setSampling(data.status === 'in_progress');
       } catch {
-        // A temporary connection failure should not end the capture window.
+        // Retry transient errors within the same measurement window.
       }
       if (active) poll = setTimeout(check,2000);
     }
-    poll = setTimeout(check,2000);
-    const timeout = setTimeout(() => finish({error:true,text:'No device reading received in 60 seconds. Check the monitor and refresh vitals before retrying.'}),60000);
+    poll = setTimeout(check,1500);
+    const timeout = setTimeout(() => finish({error:true,text:'Could not confirm capture. Refresh vitals before retrying.'}),65000);
     return () => { active = false; clearTimeout(poll); clearTimeout(timeout); };
   },[session,id,setBusy]);
+
+  async function stopCapture() {
+    try {
+      const {data} = await cancelCapture(session.id);
+      if (data.status === 'completed') setRefresh(n=>n+1);
+      setSession(null);
+      setBusy(false);
+      setMessage({text:data.status === 'completed' ? 'Reading already received. Refreshing vitals.' :
+        problems[data.failure] || 'Capture stopped.'});
+    } catch {
+      setMessage({error:true,text:'Could not confirm cancellation. Still checking for a reading.'});
+    }
+  }
 
   async function changeStatus(status) {
     setBusy(true);
@@ -82,14 +137,15 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
   async function startDevice() {
     setMessage(null);
     setBusy(true);
-    const start = Date.now();
+    setSampling(false);
     try {
-      await createMeasurementSession(id,Number(process.env.REACT_APP_DEVICE_ID || 1));
+      const {data} = await createMeasurementSession(id,monitorId);
       updateStatus('checking');
-      setSession({start,previous:latest?.id});
+      setSession(data);
     } catch (err) {
       setBusy(false);
-      setMessage({error:true,text:err.response?.status === 409 ? 'This monitor is in use. Wait for the current session to finish.' :
+      setMessage({error:true,text:err.response?.status === 409 ? 'This monitor or patient already has a capture in progress.' :
+        err.response?.status === 400 ? 'Check the active visit and monitor configuration.' :
         err.response?.status === 503 ? 'Device authentication is not configured. Use manual entry.' :
         err.response?.status === 404 ?
         'Monitor not found. Check the ESP32 registration in Devices or use manual entry.' :
@@ -139,6 +195,7 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
           <span><Icon/>{label}</span><strong>{latest?.[key] ?? '—'}</strong> <small>{unit}</small>
         </div>)}
       </div>
+      {latest?.source==='device' && <p>Sensor estimates only. Temperature is a surface reading. Verify independently before clinical use.</p>}
       {readings.length>1 && <details>
         <summary><History size={16}/> Previous readings ({readings.length-1})</summary>
         <div className="station-scroll"><table><thead><tr><th>Recorded</th>{metrics.map(([key,label,unit]) => <th key={key}>{label} ({unit})</th>)}<th>Source</th></tr></thead>
@@ -159,13 +216,15 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
         <span className="station-glyph"><Radio/></span>
         <h3>ESP32 health monitor</h3>
         {session ? <>
-          <p role="status">Waiting up to 60 seconds for a new device reading for {patient.name}.</p>
-          <button className="action secondary" onClick={() => {
-            setSession(null); setBusy(false); setMessage({text:'Stopped waiting. The device may still send a reading. Refresh vitals to check.'});
-          }}>Stop waiting</button>
+          <p role="status">{sampling ? 'Measuring. Keep the fingertip still and the temperature sensor aimed at the skin.' :
+            'Waiting up to 60 seconds for a new device reading for '+patient.name+'.'}</p>
+          <button className="action secondary" onClick={stopCapture}>Cancel capture</button>
         </> : <>
-          <p>{dirty ? 'Save or clear your manual readings before starting the device.' : 'Check that the monitor is connected to Wi-Fi and ready for this patient.'}</p>
-          <button className="action primary" disabled={locked || dirty} onClick={startDevice}><Radio/>Start device measurement</button>
+          <p role="status">{!monitor ? 'Checking connection…' : monitor.error || (!monitor.configured ?
+            'Device authentication is not configured.' : monitor.name+' · '+(monitor.online ? 'Online' : 'No recent heartbeat. Check Wi-Fi and power.'))}</p>
+          <p>{dirty ? 'Save or clear your manual readings before starting the device.' :
+            'Cover the optical sensor with a fingertip and keep still. Aim the infrared sensor at skin. Blood pressure requires manual entry.'}</p>
+          <button className="action primary" disabled={locked || dirty || !monitor?.configured} onClick={startDevice}><Radio/>Start device measurement</button>
         </>}
       </div> : <form onSubmit={save}>
         <p>Enter at least one reading. Blank fields will stay empty.</p>
@@ -175,7 +234,7 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
               <input name={key} value={values[key]} placeholder={example} autoComplete="off"
                 type={key === 'blood_pressure' ? 'text' : 'number'}
                 {...(key === 'blood_pressure' ? {pattern:'[0-9]+/[0-9]+',maxLength:20,title:'Use two numbers separated by a slash, such as 120/80'} : {step:'0.1',inputMode:'decimal'})}
-                {...(key === 'spo2' ? {min:0,max:100} : {})}
+                {...(key === 'spo2' ? {min:0.1,max:100} : key === 'heart_rate' ? {min:0.1} : {})}
                 onChange={e => {setValues({...values,[key]:e.target.value});setMessage(null);}}/>
               <small>{unit}</small>
             </span>

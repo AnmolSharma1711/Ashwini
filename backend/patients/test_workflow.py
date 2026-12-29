@@ -36,7 +36,7 @@ class ClinicWorkflowTests(APITestCase):
         command = self.client.get("/api/devices/test/command/")
         self.assertEqual(command.data["patient_id"], pk)
         reading = self.client.post("/api/devices/test/measurements/", {
-            "patient_id": pk, "session_id": command.data["session_id"], "spo2": 98,
+            "patient_id": pk, "session_id": command.data["session_id"], "spo2": 98, "heart_rate": 72,
         }, format="json")
         self.assertEqual(reading.status_code, 201, reading.data)
 

@@ -141,6 +141,10 @@ export const updatePrescription = (patientId, prescriptionData) => {
 };
 
 // IoT Device APIs
+export const getMonitorStatus = id => api.get(`/monitors/${id}/`);
+export const getCapture = id => api.get(`/measurement-sessions/${id}/`);
+export const cancelCapture = id => api.post(`/measurement-sessions/${id}/`, {action:'cancel'});
+
 export const createMeasurementSession = (patientId, deviceId) => {
 	return api.post("/measurement-sessions/", {
 		patient: patientId,

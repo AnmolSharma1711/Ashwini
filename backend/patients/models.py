@@ -212,7 +212,8 @@ class Patient(models.Model):
         
         latest = self.measurements.first()  # Already ordered by -timestamp
         
-        if not latest:
+        # Unvalidated optical estimates and surface temperature must not drive triage.
+        if not latest or latest.source == "device":
             self.health_status = 'unknown'
             self.priority_score = 0
             self.last_assessment_time = timezone.now()

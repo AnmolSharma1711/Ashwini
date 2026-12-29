@@ -78,12 +78,14 @@ export const metrics = [
 ];
 
 export function Vitals({reading}) {
-  return <div className="metrics">
+  return <>
+    {reading?.source === 'device' && <p>Device estimates · Temperature is measured at the skin surface. Confirm readings with your care team.</p>}
+    <div className="metrics">
     {metrics.map(([key,title,unit,Icon,color]) => <div key={key}>
       <span className="symbol" style={{color}}><Icon/></span>
       <div><span>{title}</span><div><strong>{reading?.[key] ?? '—'}</strong> <small>{unit}</small></div></div>
     </div>)}
-  </div>;
+  </div></>;
 }
 
 export function Medicines({items}) {

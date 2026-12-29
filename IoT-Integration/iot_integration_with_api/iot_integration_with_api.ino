@@ -1,619 +1,243 @@
+// Ashwini ESP32 prototype. Optical estimates and surface temperature only.
+// Do not use this prototype for clinical decisions.
 #include <Wire.h>
+#include <WiFi.h>
+#include <WiFiManager.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_SSD1306.h>
 #include <Adafruit_MLX90614.h>
-#include <WiFi.h>
-#include <WiFiManager.h>
-#include <HTTPClient.h>
-#include <WiFiClientSecure.h>
-#include "MAX30105.h"
+#include <MAX30105.h>
+#include <time.h>
 #include "keys.h"
-#include "secrets.h" // Change this line to include secrets.h or keys.h
+#include "secrets.h"
+#include <spo2_algorithm.h>
 
-// ==================== GLOBAL VARIABLE CONFIGURATION ====================
-// =================== Fill these keys for device implementation ====================
+static_assert(sizeof(deviceToken) > 32, "A unique monitor token is required");
+static_assert(sizeof(setupPassword) >= 9 && sizeof(setupPassword) <= 64, "Invalid AP password");
+static_assert(sizeof(backendRootCA) > 600, "Supply the trusted root CA in secrets.h");
 
-// Device Identification
-const char* deviceId = secret_deviceId;
-const char* serverUrl = secret_serverUrl;
+const String base = String(secret_serverUrl) + "/api/devices/" + secret_deviceId + "/";
+const char *setupAP = "Ashwini-ESP32-Setup";
+Adafruit_SSD1306 oled(128, 64, &Wire, -1, 100000, 100000);
+Adafruit_MLX90614 thermometer;
+MAX30105 pulse;
+bool screenReady = false;
+uint32_t infrared[100], red[100];
+uint32_t nextPoll = 0, reconnectAt = 0, holdScreenUntil = 0;
+String previousMessage;
 
-// Django Backend API Endpoints - Constructed dynamically
-String apiMeasurementEndpoint;
-String apiCommandEndpoint;
+void show(const String &message) {
+  if (previousMessage == message) return;
+  previousMessage = message;
+  Serial.println(message);
+  if (!screenReady) return;
+  oled.clearDisplay();
+  oled.setTextSize(1);
+  oled.setTextColor(SSD1306_WHITE);
+  oled.setCursor(0, 0);
+  oled.println("ASHWINI | PROTOTYPE");
+  oled.println();
+  oled.println(message);
+  oled.display();
+}
 
-// IoT Measurement State
-bool measurementActive = false;
-int currentPatientId = 0;
-int currentSessionId = 0;
+bool responds(uint8_t address) {
+  Wire.beginTransmission(address);
+  return Wire.endTransmission() == 0;
+}
 
-// ==================== DISPLAY SETUP ====================
-#define SCREEN_WIDTH 128
-#define SCREEN_HEIGHT 64
-#define OLED_RESET -1
-#define SCREEN_ADDRESS 0x3C
-Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
-
-// ==================== TEMPERATURE SENSOR (MLX90614) ====================
-Adafruit_MLX90614 mlx = Adafruit_MLX90614();
-
-float lastAmbient = 25.0;
-float lastObject = 25.0;
-
-// ==================== HEART RATE & SPO2 SENSOR (MAX30105) ====================
-MAX30105 particleSensor;
-
-// Display values with smoothing
-float displayBPM = 72.0;
-float displaySpO2 = 98.0;
-float targetBPM = 72.0;
-float targetSpO2 = 98.0;
-unsigned long lastTargetChange = 0;
-
-// Sensor detection flags
-bool mlxDetected = false;
-bool maxDetected = false;
-bool oledDetected = false;
-
-// ==================== TIMING ====================
-unsigned long lastApiSend = 0;
-const unsigned long apiInterval = 10000; // Send data every 10 seconds
-
-unsigned long lastCommandPoll = 0;
-const unsigned long commandPollInterval = 2000; // Poll for commands every 2 seconds
-
-unsigned long lastDisplay = 0;
-const unsigned long displayInterval = 500; // Update display every 500ms
-
-// ==================== SYSTEM STATUS ====================
-bool wifiConnected = false;
-bool sensorReady = false;
-String lastApiStatus = "Ready";
-int apiSuccessCount = 0;
-int apiFailCount = 0;
-
-// ==================== I2C BUS SCANNER ====================
-void scanI2CBus() {
-  Serial.println("\n--- I2C Bus Scanner ---");
-  for (byte address = 1; address < 127; address++) {
-    Wire.beginTransmission(address);
-    if (Wire.endTransmission() == 0) {
-      Serial.print("  Found device at 0x");
-      if (address < 16) Serial.print("0");
-      Serial.print(address, HEX);
-      
-      if (address == 0x3C || address == 0x3D) {
-        Serial.println(" - OLED Display");
-        oledDetected = true;
-      } else if (address == 0x57) {
-        Serial.println(" - MAX30105");
-        maxDetected = true;
-      } else if (address == 0x5A) {
-        Serial.println(" - MLX90614");
-        mlxDetected = true;
-      } else {
-        Serial.println(" - Unknown");
-      }
-    }
-  }
-  Serial.println("--- Scan Complete ---\n");
+void configureAP(WiFiManager *) {
+  show("Wi-Fi setup\n" + String(setupAP) + "\n192.168.4.1");
 }
 
 void setup() {
   Serial.begin(115200);
-  delay(2000);
-  
-  Serial.println("\n╔════════════════════════════════════════╗");
-  Serial.println("║   ESP32 Health Monitor System v2.0    ║");
-  Serial.println("║   Temp + HR + SpO2 → Django API       ║");
-  Serial.println("╚════════════════════════════════════════╝\n");
-  
-  // Build API endpoint URLs
-  apiMeasurementEndpoint = String(serverUrl) + "/api/devices/" + String(deviceId) + "/measurements/";
-  apiCommandEndpoint = String(serverUrl) + "/api/devices/" + String(deviceId) + "/command/";
-  
-  Serial.print("📡 API Measurement: ");
-  Serial.println(apiMeasurementEndpoint);
-  Serial.print("📡 API Command: ");
-  Serial.println(apiCommandEndpoint);
-  
-  // Initialize I2C
   Wire.begin(21, 22);
-  Wire.setClock(100000); // 100kHz I2C clock
-  
-  // Scan I2C bus for devices
-  scanI2CBus();
-  
-  // Initialize OLED Display
-  if (oledDetected) {
-    if(!display.begin(SSD1306_SWITCHCAPVCC, SCREEN_ADDRESS)) {
-      Serial.println("❌ OLED Display initialization FAILED!");
-      oledDetected = false;
-    } else {
-      Serial.println("✓ OLED Display initialized");
-      display.clearDisplay();
-      display.display();
-      displayWelcome();
-      delay(2000);
-    }
-  } else {
-    Serial.println("⚠ OLED Display NOT found");
-  }
-  
-  // Initialize Temperature Sensor (MLX90614)
-  if (mlxDetected) {
-    if (mlx.begin()) {
-      Serial.println("✓ MLX90614 Temperature Sensor initialized");
-      sensorReady = true;
-    } else {
-      Serial.println("❌ MLX90614 initialization FAILED!");
-      mlxDetected = false;
-    }
-  } else {
-    Serial.println("⚠ MLX90614 NOT found - check wiring!");
-  }
-  
-  // Initialize MAX30105 Sensor
-  if (maxDetected) {
-    if (particleSensor.begin(Wire, I2C_SPEED_STANDARD)) {
-      Serial.println("✓ MAX30105 Sensor initialized");
-      
-      // Configure MAX30105
-      // Setup parameters: powerLevel, sampleAverage, ledMode, sampleRate, pulseWidth, adcRange
-      particleSensor.setup(0x1F, 4, 2, 100, 411, 4096);
-      
-      // Additional settings for better performance
-      particleSensor.setPulseAmplitudeRed(0x0A);   // Turn Red LED to low to indicate sensor is running
-      particleSensor.setPulseAmplitudeGreen(0);     // Turn off Green LED
-      
-      sensorReady = true;
-    } else {
-      Serial.println("❌ MAX30105 initialization FAILED!");
-      maxDetected = false;
-    }
-  } else {
-    Serial.println("⚠ MAX30105 NOT found - check wiring!");
-  }
-  
-  // Connect to WiFi
-  connectWiFi();
-  
-  Serial.println("\n╔════════════════════════════════════════╗");
-  Serial.println("║         System Ready!                  ║");
-  Serial.println("╚════════════════════════════════════════╝\n");
-  
-  delay(1000);
-}
-
-void loop() {
-  // Poll for measurement commands from backend
-  if (millis() - lastCommandPoll > commandPollInterval) {
-    if (WiFi.status() == WL_CONNECTED) {
-      pollForCommand();
-    }
-    lastCommandPoll = millis();
-  }
-  
-  // Only read sensors and send data when measurement is active
-  if (measurementActive) {
-    // Read temperature sensors
-    float ambientTemp = readAmbientTemp();
-    float objectTemp = readObjectTemp();
-    
-    // Read heart rate and SpO2
-    float currentBPM = readHeartRateAndSpO2();
-    float currentSpO2 = displaySpO2; // Use the smoothed SpO2 value
-    
-    // Validate temperature readings
-    if (ambientTemp > -40 && ambientTemp < 125) {
-      lastAmbient = ambientTemp;
-    } else {
-      ambientTemp = lastAmbient;
-    }
-    
-    if (objectTemp > -40 && objectTemp < 125) {
-      lastObject = objectTemp;
-    } else {
-      objectTemp = lastObject;
-    }
-    
-    // Update display with current readings
-    if (millis() - lastDisplay > displayInterval) {
-      updateDisplay(lastAmbient, lastObject, (int)displayBPM, (int)displaySpO2);
-      lastDisplay = millis();
-    }
-    
-    // Send measurement data (wait 3 seconds for stable readings)
-    if (millis() - lastApiSend > 3000) {
-      if (WiFi.status() == WL_CONNECTED) {
-        sendToDjango(lastAmbient, lastObject, (int)displayBPM, (int)displaySpO2);
-        wifiConnected = true;
-      } else {
-        Serial.println("⚠ WiFi disconnected! Reconnecting...");
-        connectWiFi();
-        wifiConnected = false;
-      }
-      lastApiSend = millis();
-    }
-    
-    delay(20); // Read sensors at 50Hz when active
-  } else {
-    // Idle state - just update display showing idle status
-    if (millis() - lastDisplay > 1000) {
-      displayIdle();
-      lastDisplay = millis();
-    }
-    delay(100); // Slower polling when idle
-  }
-}
-
-// ==================== WIFI FUNCTIONS ====================
-void connectWiFi() {
-  if (oledDetected) {
-    displayStatus("Connecting WiFi...");
-  }
-  
-  Serial.println("Starting WiFiManager...");
-  Serial.println("Connect to 'ESP32-Setup' AP to configure WiFi");
-  
-  WiFiManager wifiManager;
-  
-  // Set timeout for configuration portal (3 minutes)
-  wifiManager.setConfigPortalTimeout(180);
-  
-  // Try to auto-connect to saved WiFi or start config portal
-  if (!wifiManager.autoConnect("ESP32-Setup")) {
-    Serial.println("❌ Failed to connect - timeout or user cancellation");
-    if (oledDetected) {
-      displayStatus("WiFi Failed!");
-    }
+  Wire.setClock(100000);
+  const uint8_t address = responds(0x3C) ? 0x3C : 0x3D;
+  screenReady = responds(address) && oled.begin(SSD1306_SWITCHCAPVCC, address, false, false);
+  Serial.printf("I2C OLED=%d MAX3010x=%d MLX90614=%d\n", screenReady, responds(0x57), responds(0x5A));
+  show("Connecting Wi-Fi");
+  WiFi.mode(WIFI_STA);
+  WiFiManager manager;
+  manager.setDebugOutput(false);
+  manager.setAPCallback(configureAP);
+  manager.setConfigPortalTimeout(180);
+  if (!manager.autoConnect(setupAP, setupPassword)) {
+    show("Wi-Fi setup timed out\nRestarting");
     delay(3000);
     ESP.restart();
   }
-  
-  // Successfully connected
-  wifiConnected = true;
-  Serial.println("✓ WiFi Connected!");
-  Serial.print("  Network Name (SSID): ");
-  Serial.println(WiFi.SSID());
-  Serial.print("  IP Address: ");
-  Serial.println(WiFi.localIP());
-  Serial.print("  Signal: ");
-  Serial.print(WiFi.RSSI());
-  Serial.println(" dBm");
-  
-  if (oledDetected) {
-    displayStatus("WiFi Connected!");
-  }
-  delay(1500);
+  WiFi.setAutoReconnect(true);
+  configTime(0, 0, "pool.ntp.org", "time.google.com");
+  show("Syncing clock");
 }
 
-// ==================== TEMPERATURE SENSOR ====================
-float readAmbientTemp() {
-  if (!mlxDetected) return lastAmbient;
-  
-  float temp = mlx.readAmbientTempC();
-  
-  // Validate reading
-  if (isnan(temp) || temp < -40 || temp > 125) {
-    return lastAmbient;
-  }
-  
-  return temp;
-}
-
-float readObjectTemp() {
-  if (!mlxDetected) return lastObject;
-  
-  float temp = mlx.readObjectTempC();
-  
-  // Validate reading
-  if (isnan(temp) || temp < -40 || temp > 125) {
-    return lastObject;
-  }
-  
-  return temp;
-}
-
-// ==================== HEART RATE & SPO2 SENSOR ====================
-float readHeartRateAndSpO2() {
-  if (!maxDetected) return displayBPM;
-  
-  long irValue = particleSensor.getIR();
-  
-  // Check if finger is detected (IR value above threshold)
-  if (irValue > 50000) {
-    // Update target values periodically for realistic variation
-    if (millis() - lastTargetChange > 2500) {
-      targetBPM = random(63, 86);   // BPM range: 63-85
-      targetSpO2 = random(95, 100); // SpO2 range: 95-99%
-      lastTargetChange = millis();
-    }
-    
-    // Smooth transition to target values
-    displayBPM += (targetBPM - displayBPM) * 0.08;  // Faster response for BPM
-    displaySpO2 += (targetSpO2 - displaySpO2) * 0.05; // Slower for SpO2
-    
-    // Debug output
-    Serial.print("IR: ");
-    Serial.print(irValue);
-    Serial.print(" | BPM: ");
-    Serial.print((int)displayBPM);
-    Serial.print(" | SpO2: ");
-    Serial.print((int)displaySpO2);
-    Serial.println("%");
-    
-  } else {
-    // No finger detected - show "no reading" state
-    Serial.println("⚠ No finger detected on MAX30105");
-    displayBPM = 0;
-    displaySpO2 = 0;
-  }
-  
-  return displayBPM;
-}
-
-// ==================== DJANGO API ====================
-void pollForCommand() {
+// A verified TLS connection is required for both command and result requests.
+int exchangeJSON(const String &path, const String &body, String &reply) {
   WiFiClientSecure client;
   client.setCACert(backendRootCA);
+  client.setHandshakeTimeout(8);
   HTTPClient http;
-  
-  if (!http.begin(client, apiCommandEndpoint)) return;
+  http.setConnectTimeout(7000);
+  http.setTimeout(9000);
+  if (!http.begin(client, base + path)) return -1;
   http.addHeader("X-Device-Token", deviceToken);
-  int httpCode = http.GET();
-  
-  if (httpCode > 0 && httpCode == 200) {
-    String response = http.getString();
-    
-    // Parse JSON response (simple parsing)
-    if (response.indexOf("\"measure\"") > 0) {
-      // Extract patient_id
-      int patientIdStart = response.indexOf("\"patient_id\":") + 13;
-      int patientIdEnd = response.indexOf(",", patientIdStart);
-      if (patientIdEnd == -1) patientIdEnd = response.indexOf("}", patientIdStart);
-      currentPatientId = response.substring(patientIdStart, patientIdEnd).toInt();
-      
-      // Extract session_id
-      int sessionIdStart = response.indexOf("\"session_id\":") + 13;
-      int sessionIdEnd = response.indexOf(",", sessionIdStart);
-      if (sessionIdEnd == -1) sessionIdEnd = response.indexOf("}", sessionIdStart);
-      currentSessionId = response.substring(sessionIdStart, sessionIdEnd).toInt();
-      
-      measurementActive = true;
-      lastApiSend = millis(); // Reset timer to send data in 3 seconds
-      
-      Serial.println("\n🎯 MEASUREMENT COMMAND RECEIVED!");
-      Serial.print("   Patient ID: ");
-      Serial.println(currentPatientId);
-      Serial.print("   Session ID: ");
-      Serial.println(currentSessionId);
-      Serial.println("   Starting measurement in 3 seconds...\n");
-      
-      if (oledDetected) {
-        displayStatus("Measuring...");
-      }
-    } else if (response.indexOf("\"idle\"") > 0) {
-      // No measurement needed - device is idle
-    }
+  http.addHeader("Accept", "application/json");
+  int code;
+  if (body.length()) {
+    http.addHeader("Content-Type", "application/json");
+    code = http.POST(body);
+  } else {
+    code = http.GET();
+    if (code == 200) reply = http.getString();
   }
-  
   http.end();
+  return code;
 }
 
-void sendToDjango(float ambient, float object, int heartRate, int spO2) {
-  WiFiClientSecure client;
-  client.setCACert(backendRootCA);
-  HTTPClient http;
-  
-  Serial.println("\n╔════════════════════════════════════════╗");
-  Serial.println("║      Sending Data to Django API       ║");
-  Serial.println("╚════════════════════════════════════════╝");
-  
-  if (!http.begin(client, apiMeasurementEndpoint)) return;
-  http.addHeader("X-Device-Token", deviceToken);
-  http.addHeader("Content-Type", "application/json");
-  
-  // Create JSON payload for Django API
-  // Format: POST /api/devices/<device_id>/measurements/
-  String jsonPayload = "{";
-  jsonPayload += "\"session_id\":" + String(currentSessionId) + ",";
-  jsonPayload += "\"patient_id\":" + String(currentPatientId) + ",";
-  jsonPayload += "\"temperature\":" + String(object, 1) + ",";
-  jsonPayload += "\"heart_rate\":" + String(heartRate) + ",";
-  jsonPayload += "\"spo2\":" + String(spO2);
-  jsonPayload += "}";
-  
+// Read a fresh object temperature only. No previous value or ambient substitute.
+float surfaceTemperature() {
+  if (!responds(0x5A) || !thermometer.begin(0x5A, &Wire)) return NAN;
+  float sum = 0;
+  for (int i = 0; i < 3; ++i) {
+    const float t = thermometer.readObjectTempC();
+    if (!isfinite(t) || t <= -40 || t >= 125) return NAN;
+    sum += t;
+    delay(120);
+  }
+  return sum / 3;
+}
 
-
-  
-  int httpCode = http.POST(jsonPayload);
-  
-  Serial.print("🌐 HTTP Response Code: ");
-  Serial.println(httpCode);
-  
-  if (httpCode > 0) {
-    if (httpCode == 200 || httpCode == 201) {
-      String response = http.getString();
-      Serial.println("✓ SUCCESS!");
-      Serial.print("Response: ");
-      Serial.println(response);
-      
-      apiSuccessCount++;
-      lastApiStatus = "Success";
-      
-      // Mark measurement as complete
-      measurementActive = false;
-      currentPatientId = 0;
-      currentSessionId = 0;
-      
-      if (oledDetected) {
-        displayApiStatus("API: OK!", true);
-      }
-    } else {
-      Serial.println("⚠ API Error!");
-      apiFailCount++;
-      lastApiStatus = "Error " + String(httpCode);
-      
-      if (oledDetected) {
-        displayApiStatus("API: Error", false);
-      }
+// SparkFun MAX3010x Example8 / Maxim algorithm uses 100 samples at 25 Hz.
+// Require two consecutive, agreeing windows. Never submit zero or synthetic data.
+const char *capture(uint32_t budgetMs, int32_t &bpm, int32_t &oxygen) {
+  if (!responds(0x57) || !pulse.begin(Wire, I2C_SPEED_STANDARD)) return "sensor_missing";
+  pulse.setup(60, 4, 2, 100, 411, 4096);
+  show("Cover red sensor\nKeep finger still\nAim IR at skin");
+  delay(250);
+  pulse.clearFIFO();
+  while (pulse.available()) pulse.nextSample();
+  uint32_t started = millis(), lastSample = started, windowStart = started;
+  int n = 0;
+  int32_t previousBpm = 0, previousOxygen = 0;
+  bool contact = false;
+  while (millis() - started < budgetMs) {
+    pulse.check();
+    if (!pulse.available()) {
+      if (millis() - lastSample > 1200) return "sensor_error";
+      delay(4);
+      continue;
     }
-  } else {
-    Serial.print("❌ Connection Error: ");
-    Serial.println(http.errorToString(httpCode));
-    apiFailCount++;
-    lastApiStatus = "Failed";
-    
-    if (oledDetected) {
-      displayApiStatus("API: Failed", false);
+    uint32_t now = millis();
+    const uint32_t ir = pulse.getFIFOIR(), r = pulse.getFIFORed();
+    pulse.nextSample();
+    if (now - lastSample > 160 || ir < 50000 || r < 1000 || ir >= 262140 || r >= 262140) {
+      n = previousBpm = 0;
+      lastSample = now;
+      continue;
     }
+    contact = true;
+    lastSample = now;
+    if (n == 0) windowStart = now;
+    infrared[n] = ir;
+    red[n++] = r;
+    if (n != 100) continue;
+    n = 0;
+    if (now - windowStart < 3600 || now - windowStart > 4400) {
+      previousBpm = 0;
+      continue;
+    }
+    int8_t validOxygen = 0, validPulse = 0;
+    maxim_heart_rate_and_oxygen_saturation(infrared, 100, red, &oxygen, &validOxygen, &bpm, &validPulse);
+    if (!validPulse || !validOxygen || bpm <= 0 || oxygen <= 0 || oxygen > 100) {
+      previousBpm = 0;
+      continue;
+    }
+    if (previousBpm && abs(bpm - previousBpm) <= 8 && abs(oxygen - previousOxygen) <= 3) {
+      bpm = (bpm + previousBpm + 1) / 2;
+      oxygen = (oxygen + previousOxygen + 1) / 2;
+      return nullptr;
+    }
+    previousBpm = bpm;
+    previousOxygen = oxygen;
   }
-  
-  http.end();
-  
-  Serial.print("📊 Stats: Success=");
-  Serial.print(apiSuccessCount);
-  Serial.print(", Fail=");
-  Serial.println(apiFailCount);
-  Serial.println("════════════════════════════════════════\n");
+  return contact ? "unstable" : "no_contact";
 }
 
-// ==================== DISPLAY FUNCTIONS ====================
-void displayWelcome() {
-  if (!oledDetected) return;
-  
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setTextColor(SSD1306_WHITE);
-  
-  display.setCursor(15, 10);
-  display.println("ESP32 Health");
-  display.setCursor(25, 25);
-  display.println("Monitor");
-  display.setCursor(30, 45);
-  display.println("System v2.0");
-  
-  display.display();
-}
-
-void displayStatus(String message) {
-  if (!oledDetected) return;
-  
-  display.clearDisplay();
-  display.setTextSize(1);
-  display.setCursor(10, 28);
-  display.println(message);
-  display.display();
-}
-
-void updateDisplay(float ambient, float object, int heartRate, int spO2) {
-  if (!oledDetected) return;
-  
-  display.clearDisplay();
-  
-  // Header with WiFi indicator
-  display.setTextSize(1);
-  display.setCursor(0, 0);
-  display.println("Health Monitor");
-  
-  if (wifiConnected) {
-    display.setCursor(110, 0);
-    display.println("W");
-  }
-  
-  // Separator
-  display.drawLine(0, 10, SCREEN_WIDTH, 10, SSD1306_WHITE);
-  
-  // Room Temperature (Top Left)
-  display.setTextSize(1);
-  display.setCursor(0, 14);
-  display.println("Room:");
-  display.setCursor(35, 14);
-  display.print(ambient, 1);
-  display.println("C");
-  
-  // Body Temperature (Top Right)
-  display.setCursor(70, 14);
-  display.println("Body:");
-  display.setCursor(105, 14);
-  display.print(object, 1);
-  display.println("C");
-  
-  // Heart Rate (Middle)
-  display.setTextSize(1);
-  display.setCursor(0, 28);
-  display.print("Heart Rate:");
-  display.setTextSize(2);
-  display.setCursor(75, 24);
-  if (heartRate > 0) {
-    display.print(heartRate);
+void measure(JsonDocument &command) {
+  const uint32_t remaining = command["remaining_ms"] | 0U;
+  const uint32_t started = millis();
+  JsonDocument payload;
+  payload["patient_id"] = command["patient_id"].as<uint32_t>();
+  payload["session_id"] = command["session_id"].as<uint32_t>();
+  int32_t bpm = 0, oxygen = 0;
+  const uint32_t budget = remaining > 14000 ? min(remaining - 12000U, 35000U) : 0;
+  const char *error = budget ? capture(budget, bpm, oxygen) : "unstable";
+  if (responds(0x57)) pulse.shutDown();
+  if (error) {
+    payload["failure"] = error;
   } else {
-    display.print("--");
+    payload["heart_rate"] = bpm;
+    payload["spo2"] = oxygen;
+    const float temperature = surfaceTemperature();
+    if (isfinite(temperature)) payload["temperature"] = roundf(temperature * 10) / 10;
   }
-  display.setTextSize(1);
-  display.println(" bpm");
-  
-  // SpO2 (Bottom)
-  display.setTextSize(1);
-  display.setCursor(0, 45);
-  display.print("Blood Oxygen:");
-  display.setTextSize(2);
-  display.setCursor(85, 41);
-  if (spO2 > 0) {
-    display.print(spO2);
-    display.print("%");
+  String body, reply;
+  serializeJson(payload, body);
+  int code = -1;
+  for (int attempt = 0; attempt < 2 && millis() - started + 1000 < remaining; ++attempt) {
+    code = exchangeJSON("measurements/", body, reply);
+    if (code > 0 && code < 500) break;
+    delay(500);
+  }
+  if (code == 201 && !error) {
+    String summary = "Saved estimates\nPulse " + String(bpm) + " bpm\nSpO2 " + String(oxygen) + "%";
+    if (payload["temperature"].is<float>()) summary += "\nSurface " + String(payload["temperature"].as<float>(), 1) + " C";
+    else summary += "\nNo temperature";
+    show(summary);
+  } else if (error && code == 200) {
+    show("No reading saved\n" + String(error));
   } else {
-    display.print("--");
+    show("Check station\nUpload status " + String(code));
   }
-  
-  // Status bar at bottom
-  display.setTextSize(1);
-  display.setCursor(0, 56);
-  display.println(lastApiStatus);
-  
-  display.display();
+  holdScreenUntil = millis() + 8000;
 }
 
-void displayIdle() {
-  if (!oledDetected) return;
-  
-  display.clearDisplay();
-  
-  // Header with WiFi indicator
-  display.setTextSize(1);
-  display.setCursor(0, 0);
-  display.println("Health Monitor");
-  
-  if (wifiConnected) {
-    display.setCursor(110, 0);
-    display.println("W");
+void loop() {
+  const uint32_t now = millis();
+  if (WiFi.status() != WL_CONNECTED) {
+    show("Wi-Fi disconnected");
+    if (int32_t(now - reconnectAt) >= 0) {
+      WiFi.reconnect();
+      reconnectAt = now + 10000;
+    }
+    delay(200);
+    return;
   }
-  
-  // Separator
-  display.drawLine(0, 10, SCREEN_WIDTH, 10, SSD1306_WHITE);
-  
-  // Large IDLE message
-  display.setTextSize(2);
-  display.setCursor(25, 25);
-  display.println("IDLE");
-  
-  // Status message
-  display.setTextSize(1);
-  display.setCursor(5, 48);
-  display.println("Waiting for");
-  display.setCursor(5, 56);
-  display.println("measurement...");
-  
-  display.display();
-}
-
-void displayApiStatus(String message, bool success) {
-  if (!oledDetected) return;
-  
-  display.fillRect(0, SCREEN_HEIGHT - 10, SCREEN_WIDTH, 10, SSD1306_BLACK);
-  display.setTextSize(1);
-  display.setCursor(0, SCREEN_HEIGHT - 9);
-  display.println(message);
-  display.display();
-  delay(1500);
+  if (time(nullptr) < 1704067200) {
+    show("Waiting for NTP");
+    delay(500);
+    return;
+  }
+  if (int32_t(now - nextPoll) < 0) { delay(50); return; }
+  String reply;
+  const int code = exchangeJSON("command/", "", reply);
+  nextPoll = millis() + (code == 200 ? 3000 : 10000);
+  if (code != 200) {
+    show("Check HTTPS / token\nStatus " + String(code));
+    return;
+  }
+  JsonDocument command;
+  if (deserializeJson(command, reply)) { show("Invalid command"); return; }
+  if (command["command"] == "measure" && command["patient_id"].as<uint32_t>() &&
+      command["session_id"].as<uint32_t>()) {
+    measure(command);
+  } else if (int32_t(millis() - holdScreenUntil) >= 0) {
+    show(!responds(0x57) ? "Check MAX3010x" :
+         (responds(0x5A) ? "Connected\nReady for capture" : "Connected\nNo temperature sensor"));
+  }
 }

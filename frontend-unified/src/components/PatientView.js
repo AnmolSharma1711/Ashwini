@@ -15,6 +15,7 @@ const timestamp = value => new Date(value).toLocaleString('en-GB',{ day:'numeric
 
 export default function PatientView({patientId, level, onComplete, setDirty, saving, setSaving, loadingQueue}) {
   const [patient, setPatient] = useState(null);
+  const [vitalsOffline, setVitalsOffline] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, retry] = useState(0);
   const [tab, setTab] = useState('Notes');
@@ -36,6 +37,27 @@ export default function PatientView({patientId, level, onComplete, setDirty, sav
     }).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
   }, [patientId, attempt]);
+
+  const loadedId = patient?.id;
+  useEffect(() => {
+    if (loadedId !== patientId) return;
+    let active = true;
+    let timer;
+    async function refreshVitals() {
+      try {
+        const {data} = await getPatient(patientId);
+        if (!active) return;
+        setVitalsOffline(false);
+        setPatient(current => ({...current,latest_measurement:data.latest_measurement,health_status:data.health_status}));
+      } catch {
+        if (active) setVitalsOffline(true);
+      } finally {
+        if (active) timer = setTimeout(refreshVitals,10000);
+      }
+    }
+    timer = setTimeout(refreshVitals,10000);
+    return () => { active = false; clearTimeout(timer); };
+  },[loadedId,patientId]);
 
   const notesChanged = notes !== (patient?.notes || '') || date !== (patient?.next_visit_date || '');
   const pending = JSON.stringify(draft) !== JSON.stringify(blank);
@@ -87,7 +109,7 @@ export default function PatientView({patientId, level, onComplete, setDirty, sav
       <div className="identity">
         <span className="initial">{patient.name.split(/\s+/).slice(0,2).map(n => n[0])}</span>
         <div><h2>{patient.name}</h2><div>{patient.patient_id} · {patient.age} years · {patient.gender}</div></div>
-        <span className={'tag '+patient.health_status}>{level || 'Unassessed'}</span>
+        <span className={'tag '+patient.health_status}>{{unknown:'Unassessed',normal:'Stable',critical:'Critical',mild:'Needs attention'}[patient.health_status] || level || 'Unassessed'}</span>
       </div>
       <div className="facts">
         <span><Clock3/>{timestamp(patient.visit_time)} · {patient.status}</span>
@@ -98,6 +120,8 @@ export default function PatientView({patientId, level, onComplete, setDirty, sav
     </section>
     <section className="sheet vital-panel">
       <div className="line"><h3>Latest vitals</h3><small>{measurement ? timestamp(measurement.timestamp) : 'No measurements recorded'}</small></div>
+      {vitalsOffline && <p role="alert">Could not refresh vitals. The last reading may be outdated.</p>}
+      {measurement?.source==='device' && <p>Device estimates · Surface temperature only. Verify independently before clinical use.</p>}
       <div className="metrics">
         {metrics.map(([key,label,unit,Icon]) => <div key={key}>
           <span><Icon/>{label}</span>

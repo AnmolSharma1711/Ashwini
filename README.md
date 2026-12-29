@@ -699,7 +699,9 @@ See [RBAC.md](RBAC.md) for complete RBAC implementation details.
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/devices/` | List all registered devices |
+| GET | `/api/monitors/<pk>/` | Reception checks registration and last contact |
+| POST | `/api/measurement-sessions/` | Start an active visit capture |
+| GET / POST | `/api/measurement-sessions/<pk>/` | Check the exact capture or cancel it |
 | GET | `/api/devices/<device_id>/command/` | Device polls for commands |
 | POST | `/api/devices/<device_id>/measurements/` | Device submits measurements |
 
