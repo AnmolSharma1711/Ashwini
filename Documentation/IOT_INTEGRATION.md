@@ -10,7 +10,7 @@ Use the existing staff access token and `X-Portal-Source: frontend-main`. Numeri
 | --- | --- | --- |
 | GET | `/api/monitors/<pk>/` | Monitor name, configured flag and recent contact flag |
 | POST | `/api/measurement-sessions/` | Submit numeric `patient` and `device` to start a session |
-| GET | `/api/measurement-sessions/<pk>/` | Session ID, patient, status, failure and the specific saved measurement |
+| GET | `/api/measurement-sessions/<pk>/` | Session ID, patient, status, live preview, failure and the specific saved measurement |
 | POST | `/api/measurement-sessions/<pk>/` | Submit `{"action":"cancel"}` to cancel an active session |
 
 A session starts pending, becomes in progress when claimed by the monitor and completes with a single associated measurement. Captures expire after 60 seconds. The reception portal checks the returned session ID. It does not infer completion from the browser clock or an unrelated measurement.
@@ -25,5 +25,15 @@ Use verified HTTPS and a unique `X-Device-Token` header. Use the hardware ID fro
 4. Do not reuse a command for a different patient or visit. If the upload outcome is uncertain, check the session result before retrying.
 
 The server records the source, never trusts a client-supplied source and does not use unvalidated device values for triage. Doctor and patient views use the existing patient detail and measurement history APIs. No device credentials belong in the React or mobile bundles.
+
+## Optional optical preview
+
+Apply the devices migration before enabling the new API. A measure command with `preview: true` allows the authenticated board to POST to `/api/devices/<device_id>/preview/` during that capture. Older firmware may skip this step. Each update includes the numeric `session_id`, `patient_id`, increasing `sequence` and `stage`.
+
+- For `sampling`, include equal-length `ir` and `red` arrays of 1–100 integer counts at 25 Hz, newest point last. A complete 100-point frame may include the pair `heart_rate` and `spo2`.
+- For `no_contact`, `adjusting` or `temperature`, omit all optical data. The UI clears previous estimates.
+- Success returns 204. Invalid frames return 400. Stale sequences and mismatched, inactive or expired sessions return 409.
+
+The backend processes raw samples in memory. Only the latest derived waveform and estimates occupy the session's temporary JSON field. Staff polling returns a preview with `age_ms` for up to six seconds, then null. Completion, failure or cancellation clears the field. An abandoned expired session is cleaned up on the next monitor command poll, capture start or session check. The graph, quality, perfusion index and pulse interval never enter measurement history.
 
 Run `python manage.py test devices patients.test_workflow --settings=ashwini_backend.local_settings` from the backend to exercise the contract using an isolated test database. The test suite does not validate physical sensor accuracy.

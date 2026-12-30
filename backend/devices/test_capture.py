@@ -1,3 +1,4 @@
+import math
 import secrets
 from datetime import timedelta
 
@@ -95,3 +96,76 @@ class MonitorTests(APITestCase):
         self.patient.save(update_fields=["status"])
         self.assertEqual(self.send(heart_rate=70, spo2=98).status_code, 409)
         self.assertFalse(Measurement.objects.exists())
+
+    def preview(self, **changes):
+        cycle = [math.sin(2 * math.pi * i / 20) for i in range(100)]
+        frame = dict(**self.payload, stage="sampling", sequence=1,
+                     ir=[round(100000 + 1000*x) for x in cycle],
+                     red=[round(80000 + 400*x) for x in cycle],
+                     heart_rate=75, spo2=97)
+        frame.update(changes)
+        return self.board.post("/api/devices/monitor/preview/", frame, format="json")
+
+    def test_preview_is_temporary_and_bound_to_capture(self):
+        self.begin()
+        self.assertEqual(self.preview(patient_id=9911).status_code, 409)
+        self.assertEqual(self.preview(session_id=9922).status_code, 409)
+        self.assertEqual(self.preview(ir=[1]*101).status_code, 400)
+        self.assertEqual(self.preview(red=[1]*90).status_code, 400)
+        self.assertEqual(self.preview().status_code, 204)
+        self.assertEqual(self.preview().status_code, 409)
+        view = self.client.get(self.detail)
+        self.assertIn("no-store", view["Cache-Control"])
+        frame = view.data["preview"]
+        self.assertEqual(frame["quality"], "good")
+        self.assertEqual(frame["interval_ms"], 800)
+        self.assertAlmostEqual(frame["perfusion_index"], 2.0, delta=0.2)
+        self.assertEqual(len(frame["wave"]), 96)
+        self.assertEqual(frame["heart_rate"], 75)
+        self.assertEqual(frame["spo2"], 97)
+        self.assertNotIn("ir", frame)
+        self.assertFalse(Measurement.objects.exists())
+        self.assertEqual(self.send(heart_rate=75, spo2=97).status_code, 201)
+        self.assertIsNone(self.client.get(self.detail).data["preview"])
+        self.assertIsNone(MeasurementSession.objects.get().preview)
+        self.assertEqual(self.preview(sequence=2).status_code, 409)
+
+    def test_preview_authorization_stale_and_cancellation(self):
+        self.begin()
+        self.assertEqual(APIClient().post("/api/devices/monitor/preview/", {}).status_code, 401)
+        self.assertEqual(self.preview().status_code, 204)
+        self.client.force_authenticate(CustomUser.objects.create_user("other", role="PATIENT"))
+        self.assertEqual(self.client.get(self.detail).status_code, 403)
+        self.client.force_authenticate(self.nurse)
+        MeasurementSession.objects.update(updated_at=timezone.now()-timedelta(seconds=8))
+        self.assertIsNone(self.client.get(self.detail).data["preview"])
+        self.assertEqual(self.client.post(self.detail, {"action":"cancel"}).status_code, 200)
+        self.assertIsNone(MeasurementSession.objects.get().preview)
+        self.assertEqual(self.preview(sequence=2).status_code, 409)
+
+    def test_signal_loss_invalidates_preview_and_visit_change(self):
+        self.begin()
+        self.assertEqual(self.preview().status_code, 204)
+        self.assertEqual(self.preview(ir=[80000]*100, sequence=2).status_code, 204)
+        preview = self.client.get(self.detail).data["preview"]
+        self.assertEqual(preview["quality"], "weak")
+        for field in ("perfusion_index", "interval_ms", "heart_rate", "spo2"):
+            self.assertIsNone(preview[field])
+        status = dict(**self.payload, stage="no_contact", sequence=3)
+        self.assertEqual(self.board.post("/api/devices/monitor/preview/", status, format="json").status_code, 204)
+        self.assertEqual(self.client.get(self.detail).data["preview"]["wave"], [])
+        self.patient.status = "completed"
+        self.patient.save(update_fields=["status"])
+        self.assertEqual(self.preview(sequence=4).status_code, 409)
+        self.assertEqual(self.client.get(self.detail).data["failure"], "visit_changed")
+        self.assertIsNone(MeasurementSession.objects.get().preview)
+        self.assertFalse(Measurement.objects.exists())
+
+    def test_expired_preview_is_dropped_by_next_device_poll(self):
+        self.begin()
+        self.assertEqual(self.preview().status_code, 204)
+        MeasurementSession.objects.update(created_at=timezone.now()-timedelta(seconds=62))
+        self.board.get(self.command)
+        session = MeasurementSession.objects.get()
+        self.assertIsNone(session.preview)
+        self.assertEqual(session.failure, "expired")

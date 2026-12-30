@@ -16,6 +16,7 @@ from measurements.serializers import MeasurementSerializer, MeasurementCreateSer
 from patients.models import Patient
 from patients.permissions import ClinicalAccess, IsNurseReceptionOrAdmin
 from .models import Device, MeasurementSession
+from .preview import PreviewSerializer, make_preview
 
 
 WINDOW = timedelta(seconds=60)
@@ -58,7 +59,8 @@ def current_sessions(device):
 def fail(session, reason):
     session.status = "failed"
     session.failure = reason
-    session.save(update_fields=["status", "failure", "updated_at"])
+    session.preview = None
+    session.save(update_fields=["status", "failure", "preview", "updated_at"])
 
 
 @api_view(["GET"])
@@ -67,14 +69,42 @@ def fail(session, reason):
 @transaction.atomic
 def device_command(request, device_id):
     device = active_monitor(device_id)
+    # Also remove abandoned previews when a browser closes during capture.
+    device.sessions.filter(preview__isnull=False, created_at__lt=timezone.now()-WINDOW).update(
+        preview=None, status="failed", failure="expired")
     session = current_sessions(device).select_for_update().filter(status="pending").first()
     if not session:
         return Response({"command": "idle"})
     session.status = "in_progress"
     session.save(update_fields=["status", "updated_at"])
     remaining = (session.created_at + WINDOW - timezone.now()).total_seconds()
-    return Response({"command": "measure", "patient_id": session.patient_id,
+    return Response({"command": "measure", "preview": True, "patient_id": session.patient_id,
                      "session_id": session.id, "remaining_ms": max(0, int(remaining * 1000))})
+
+
+@api_view(["POST"])
+@permission_classes([RegisteredMonitor])
+@never_cache
+@transaction.atomic
+def device_preview(request, device_id):
+    values = PreviewSerializer(data=request.data)
+    values.is_valid(raise_exception=True)
+    data = values.validated_data
+    device = active_monitor(device_id)
+    session = current_sessions(device).select_for_update().filter(
+        pk=data["session_id"], patient_id=data["patient_id"], status="in_progress"
+    ).first()
+    if not session:
+        return Response({"error": "No matching active session."}, status=409)
+    if not Patient.objects.filter(pk=session.patient_id, status="checking",
+                                  visit_time__lte=session.created_at).exists():
+        fail(session, "visit_changed")
+        return Response({"error": "Visit changed."}, status=409)
+    if session.preview and session.preview["sequence"] >= data["sequence"]:
+        return Response({"error": "Outdated preview."}, status=409)
+    session.preview = make_preview(data)
+    session.save(update_fields=["preview", "updated_at"])
+    return Response(status=204)
 
 
 @api_view(["POST"])
@@ -103,7 +133,8 @@ def device_measurements_create(request, device_id):
     patient.assess_health_status()
     session.measurement = measurement
     session.status = "completed"
-    session.save(update_fields=["measurement", "status", "updated_at"])
+    session.preview = None
+    session.save(update_fields=["measurement", "status", "preview", "updated_at"])
     return Response(MeasurementSerializer(measurement).data, status=201)
 
 
@@ -124,7 +155,7 @@ def create_measurement_session(request):
         return Response({"error": "Monitor is not configured."}, status=503)
     if current_sessions(device).filter(status__in=ACTIVE).exists():
         return Response({"error": "Monitor is busy."}, status=409)
-    device.sessions.filter(status__in=ACTIVE).update(status="failed", failure="expired")
+    device.sessions.filter(status__in=ACTIVE).update(status="failed", failure="expired", preview=None)
     patient = get_object_or_404(Patient.objects.select_for_update(), id=values.validated_data["patient"])
     if patient.status == "completed":
         return Response({"error": "Start a new visit before taking a reading."}, status=400)
@@ -156,12 +187,21 @@ def session_detail(request, pk):
     if session.status in ACTIVE:
         if timezone.now() - session.created_at >= WINDOW:
             fail(session, "expired")
+        elif not Patient.objects.filter(pk=session.patient_id, status="checking",
+                                        visit_time__lte=session.created_at).exists():
+            fail(session, "visit_changed")
         elif request.method == "POST":
             if request.data.get("action") != "cancel":
                 return Response({"error": "Expected cancel."}, status=400)
             fail(session, "cancelled")
+    preview = None
+    if session.status == "in_progress" and session.preview:
+        age = max(0, int((timezone.now()-session.updated_at).total_seconds() * 1000))
+        if age < 6000:
+            preview = {**session.preview, "age_ms": age}
     return Response({
         "id": session.pk, "patient": session.patient_id, "status": session.status,
+        "preview": preview,
         "failure": session.failure,
         "measurement": MeasurementSerializer(session.measurement).data if session.measurement_id else None,
     })

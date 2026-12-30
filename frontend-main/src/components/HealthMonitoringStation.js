@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {Activity, CheckCheck, HeartPulse, Thermometer, Droplets, Radio, PenLine, Save, Play, RefreshCw, History} from 'lucide-react';
 import {createMeasurement, createMeasurementSession, getAllMeasurements, getMonitorStatus, getCapture, cancelCapture, updatePatient} from '../api';
 import {Notice, stamp} from './StationFeedback';
+import LivePulse from './LivePulse';
 
 const monitorId = Number(process.env.REACT_APP_DEVICE_ID || 1);
 const problems = {
@@ -33,6 +34,7 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
   const [device,setDevice] = useState(false);
   const [monitor,setMonitor] = useState(null);
   const [sampling,setSampling] = useState(false);
+  const [preview,setPreview] = useState(null);
   const latest = readings[0];
   const dirty = Object.values(values).some(value => value.trim());
   const locked = busy || loading;
@@ -68,6 +70,13 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
     return () => { active=false; clearTimeout(timer); };
   },[device,session]);
 
+  // An interrupted connection must not leave a frozen trace looking live.
+  useEffect(() => {
+    if (!preview) return;
+    const timer = setTimeout(() => setPreview(null),Math.max(0,6000-preview.age_ms));
+    return () => clearTimeout(timer);
+  },[preview]);
+
   useEffect(() => {
     if (!session) return;
     let active = true;
@@ -76,12 +85,14 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
       if (!active) return;
       active = false;
       clearTimeout(poll);
+      setPreview(null);
       setSession(null);
       setBusy(false);
       setMessage(result);
     }
     async function check() {
       try {
+        const requestedAt = Date.now();
         const {data} = await getCapture(session.id);
         if (!active) return;
         if (data.patient !== id || data.id !== session.id) {
@@ -99,12 +110,15 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
           return;
         }
         setSampling(data.status === 'in_progress');
+        const frame = data.status === 'in_progress' && data.preview;
+        const age = frame && frame.age_ms + Date.now() - requestedAt;
+        setPreview(frame && age < 6000 ? {...frame,age_ms:age} : null);
       } catch {
         // Retry transient errors within the same measurement window.
       }
-      if (active) poll = setTimeout(check,2000);
+      if (active) poll = setTimeout(check,750);
     }
-    poll = setTimeout(check,1500);
+    poll = setTimeout(check,800);
     const timeout = setTimeout(() => finish({error:true,text:'Could not confirm capture. Refresh vitals before retrying.'}),65000);
     return () => { active = false; clearTimeout(poll); clearTimeout(timeout); };
   },[session,id,setBusy]);
@@ -113,6 +127,7 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
     try {
       const {data} = await cancelCapture(session.id);
       if (data.status === 'completed') setRefresh(n=>n+1);
+      setPreview(null);
       setSession(null);
       setBusy(false);
       setMessage({text:data.status === 'completed' ? 'Reading already received. Refreshing vitals.' :
@@ -138,6 +153,7 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
     setMessage(null);
     setBusy(true);
     setSampling(false);
+    setPreview(null);
     try {
       const {data} = await createMeasurementSession(id,monitorId);
       updateStatus('checking');
@@ -213,17 +229,17 @@ export default function HealthMonitoringStation({patient, updateStatus, busy, se
         </div>
       </div>
       {device ? <div className="device-panel">
-        <span className="station-glyph"><Radio/></span>
-        <h3>ESP32 health monitor</h3>
         {session ? <>
-          <p role="status">{sampling ? 'Measuring. Keep the fingertip still and the temperature sensor aimed at the skin.' :
-            'Waiting up to 60 seconds for a new device reading for '+patient.name+'.'}</p>
+          <LivePulse preview={preview} sampling={sampling} name={patient.name}/>
           <button className="action secondary" onClick={stopCapture}>Cancel capture</button>
         </> : <>
+          <span className="station-glyph"><Radio/></span>
+          <h3>ESP32 health monitor</h3>
           <p role="status">{!monitor ? 'Checking connection…' : monitor.error || (!monitor.configured ?
             'Device authentication is not configured.' : monitor.name+' · '+(monitor.online ? 'Online' : 'No recent heartbeat. Check Wi-Fi and power.'))}</p>
           <p>{dirty ? 'Save or clear your manual readings before starting the device.' :
             'Cover the optical sensor with a fingertip and keep still. Aim the infrared sensor at skin. Blood pressure requires manual entry.'}</p>
+          <p>See the live PPG waveform, signal quality, perfusion index and pulse interval during capture.</p>
           <button className="action primary" disabled={locked || dirty || !monitor?.configured} onClick={startDevice}><Radio/>Start device measurement</button>
         </>}
       </div> : <form onSubmit={save}>

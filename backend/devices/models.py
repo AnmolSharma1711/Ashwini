@@ -22,6 +22,8 @@ class MeasurementSession(models.Model):
         "measurements.Measurement", on_delete=models.SET_NULL, null=True,
         editable=False, related_name="capture_session",
     )
+    # One rolling preview shared by the web workers, cleared at the end of capture.
+    preview = models.JSONField(null=True, editable=False)
     failure = models.CharField(max_length=32, blank=True, editable=False)
 
     STATUS_CHOICES = [
